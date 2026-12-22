@@ -100,7 +100,7 @@ jobs:
 
       - name: Configure launcher
         shell: pwsh
-        run: cmake -S launcher -B build/launcher -G "Visual Studio 17 2022" -A x64
+        run: cmake -S launcher -B build/launcher -A x64
 
       - name: Build launcher (core, tests, SecondDeskLauncher.exe)
         shell: pwsh
@@ -112,7 +112,7 @@ jobs:
 
       - name: Configure plugins
         shell: pwsh
-        run: cmake -S plugins -B build/plugins -G "Visual Studio 17 2022" -A x64
+        run: cmake -S plugins -B build/plugins -A x64
 
       - name: Build plugins (Windows executables and tests)
         shell: pwsh
@@ -163,3 +163,12 @@ jobs:
           & $iscc "/DAllowMissingPayload=1" "installer\SecondDesk.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
           Get-ChildItem installer\Output | Select-Object Name, Length
+
+      - name: Upload Windows launcher and plugin suite artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: seconddesk-windows-x64
+          path: |
+            dist/windows/**
+            installer/Output/*.exe
+          if-no-files-found: error
