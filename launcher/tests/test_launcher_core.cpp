@@ -354,6 +354,7 @@ void testHotkeyManager() {
     CHECK_TRUE(!parseHotkeyChord("Ctrl+Alt+F25", chord, &error));
 
     // Customization, conflicts, and clear.
+    CHECK_TRUE(manager.setChord(HotkeyAction::UngrabInput, "Alt+M", &error));
     CHECK_EQ(manager.findConflicts().size(), static_cast<std::size_t>(1));
     CHECK_TRUE(manager.findConflicts()[0].first == HotkeyAction::ToggleMouseMode ||
                manager.findConflicts()[0].second == HotkeyAction::ToggleMouseMode);
