@@ -517,7 +517,7 @@ int runWasapiClient(const std::string& host, std::uint16_t port, bool tcp,
                          reinterpret_cast<const std::int16_t*>(data) + frames);
         if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0) {
             std::fill(remaining.end() - static_cast<std::ptrdiff_t>(frames),
-                      remaining.end(), 0);
+                      remaining.end(), std::int16_t{0});
         }
         capture->ReleaseBuffer(frames);
         while (remaining.size() >= 480) {

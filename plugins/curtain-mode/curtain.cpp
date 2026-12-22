@@ -21,7 +21,7 @@ class NativeCurtain {
 public:
     bool activate() {
         restore();
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         stopping_ = false;
         ready_ = false;
         succeeded_ = false;
@@ -95,7 +95,7 @@ private:
         WNDCLASSW windowClass{};
         windowClass.lpfnWndProc = windowProcedure;
         windowClass.hInstance = GetModuleHandleW(nullptr);
-        windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        windowClass.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
         windowClass.hbrBackground = reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
         windowClass.lpszClassName = className;
         RegisterClassW(&windowClass);

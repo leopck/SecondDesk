@@ -85,12 +85,12 @@ Sha256Digest Sha256::finish() {
     buffer_[buffered_++] = 0x80U;
     if (buffered_ > 56) {
         std::fill(buffer_.begin() + static_cast<std::ptrdiff_t>(buffered_),
-                  buffer_.end(), 0);
+                  buffer_.end(), std::uint8_t{0});
         transform(buffer_.data());
         buffered_ = 0;
     }
     std::fill(buffer_.begin() + static_cast<std::ptrdiff_t>(buffered_),
-              buffer_.begin() + 56, 0);
+              buffer_.begin() + 56, std::uint8_t{0});
     for (unsigned i = 0; i < 8; ++i) {
         buffer_[56 + i] = static_cast<std::uint8_t>(totalBits >> (56U - 8U * i));
     }

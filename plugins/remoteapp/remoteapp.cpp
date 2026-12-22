@@ -190,7 +190,7 @@ Rect windowRectangle(HWND window) {
     return {native.left, native.top, native.right, native.bottom};
 }
 
-void CALLBACK eventCallback(HWINEVENTHOOK hook, DWORD event, HWND window,
+void CALLBACK eventCallback(HWINEVENTHOOK hook, DWORD event, HWND,
                             LONG objectId, LONG, DWORD, DWORD) {
     if (event == EVENT_OBJECT_LOCATIONCHANGE && objectId != OBJID_WINDOW) {
         return;
