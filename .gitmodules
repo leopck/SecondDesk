@@ -1,0 +1,12 @@
+[submodule "upstream/sunshine"]
+	path = upstream/sunshine
+	url = https://github.com/leopck/Sunshine.git
+	branch = productivity/windows
+[submodule "upstream/moonlight-qt"]
+	path = upstream/moonlight-qt
+	url = https://github.com/leopck/moonlight-qt.git
+	branch = productivity/windows
+[submodule "upstream/moonlight-common-c"]
+	path = upstream/moonlight-common-c
+	url = https://github.com/leopck/moonlight-common-c.git
+	branch = productivity/windows

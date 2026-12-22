@@ -1,0 +1,487 @@
+#include "core/hotkey_manager.h"
+
+#include "core/ini.h"
+
+#include <algorithm>
+#include <cctype>
+#include <unordered_map>
+
+namespace seconddesk::core {
+namespace {
+
+std::string lowerAscii(std::string_view text) {
+    std::string result;
+    result.reserve(text.size());
+    for (char c : text) {
+        result.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return result;
+}
+
+std::string canonicalKeyName(std::string_view rawKey) {
+    const std::string trimmed = trimText(rawKey);
+    if (trimmed.empty()) {
+        return {};
+    }
+    if (trimmed.size() == 1) {
+        const unsigned char uc = static_cast<unsigned char>(trimmed[0]);
+        if (std::isalnum(uc) != 0) {
+            return std::string(1, static_cast<char>(std::toupper(uc)));
+        }
+        return {};
+    }
+    const std::string lower = lowerAscii(trimmed);
+    static const std::unordered_map<std::string, std::string> namedKeys = {
+        {"space", "Space"},       {"tab", "Tab"},           {"enter", "Enter"},
+        {"return", "Enter"},      {"backspace", "Backspace"}, {"esc", "Esc"},
+        {"escape", "Esc"},        {"up", "Up"},             {"down", "Down"},
+        {"left", "Left"},         {"right", "Right"},       {"home", "Home"},
+        {"end", "End"},           {"pageup", "PageUp"},     {"pgup", "PageUp"},
+        {"pagedown", "PageDown"}, {"pgdn", "PageDown"},     {"insert", "Insert"},
+        {"ins", "Insert"},        {"delete", "Delete"},     {"del", "Delete"},
+        {"printscreen", "PrintScreen"}, {"prtsc", "PrintScreen"}, {"pause", "Pause"},
+        {"capslock", "CapsLock"}, {"numlock", "NumLock"},   {"scrolllock", "ScrollLock"},
+        {"minus", "Minus"},       {"equals", "Equals"},     {"comma", "Comma"},
+        {"period", "Period"},     {"slash", "Slash"},       {"backslash", "Backslash"},
+        {"semicolon", "Semicolon"}, {"apostrophe", "Apostrophe"},
+        {"grave", "Grave"},       {"leftbracket", "LeftBracket"},
+        {"rightbracket", "RightBracket"},
+    };
+    const auto it = namedKeys.find(lower);
+    if (it != namedKeys.end()) {
+        return it->second;
+    }
+    if (lower.size() >= 2 && lower[0] == 'f') {
+        bool allDigits = true;
+        int value = 0;
+        for (std::size_t i = 1; i < lower.size(); ++i) {
+            const unsigned char uc = static_cast<unsigned char>(lower[i]);
+            if (std::isdigit(uc) == 0) {
+                allDigits = false;
+                break;
+            }
+            value = value * 10 + (lower[i] - '0');
+        }
+        if (allDigits && value >= 1 && value <= 24) {
+            return "F" + std::to_string(value);
+        }
+    }
+    return {};
+}
+
+std::size_t hotkeyActionCount() {
+    return static_cast<std::size_t>(HotkeyAction::Count);
+}
+
+HotkeyPreset makePreset(const std::string& id, const std::string& name, const std::string& description,
+                        const std::string& prefix) {
+    struct LetterBinding {
+        HotkeyAction action;
+        const char* letter;
+    };
+    static const LetterBinding bindings[] = {
+        {HotkeyAction::Quit, "Q"},
+        {HotkeyAction::UngrabInput, "Z"},
+        {HotkeyAction::ToggleFullScreen, "X"},
+        {HotkeyAction::ToggleStatsOverlay, "S"},
+        {HotkeyAction::ToggleMouseMode, "M"},
+        {HotkeyAction::ToggleCursorHide, "C"},
+        {HotkeyAction::ToggleMinimize, "D"},
+        {HotkeyAction::PasteText, "V"},
+        {HotkeyAction::TogglePointerRegionLock, "L"},
+        {HotkeyAction::QuitAndExit, "E"},
+        {HotkeyAction::ToggleKeyboardGrab, "K"},
+    };
+    HotkeyPreset preset;
+    preset.id = id;
+    preset.name = name;
+    preset.description = description;
+    for (const LetterBinding& binding : bindings) {
+        preset.chords.emplace_back(binding.action, prefix + binding.letter);
+    }
+    return preset;
+}
+
+}  // namespace
+
+std::string_view hotkeyActionKey(HotkeyAction action) {
+    switch (action) {
+        case HotkeyAction::Quit:
+            return "quit";
+        case HotkeyAction::UngrabInput:
+            return "ungrab_input";
+        case HotkeyAction::ToggleFullScreen:
+            return "toggle_fullscreen";
+        case HotkeyAction::ToggleStatsOverlay:
+            return "toggle_stats_overlay";
+        case HotkeyAction::ToggleMouseMode:
+            return "toggle_mouse_mode";
+        case HotkeyAction::ToggleCursorHide:
+            return "toggle_cursor_hide";
+        case HotkeyAction::ToggleMinimize:
+            return "toggle_minimize";
+        case HotkeyAction::PasteText:
+            return "paste_text";
+        case HotkeyAction::TogglePointerRegionLock:
+            return "toggle_pointer_region_lock";
+        case HotkeyAction::QuitAndExit:
+            return "quit_and_exit";
+        case HotkeyAction::ToggleKeyboardGrab:
+            return "toggle_keyboard_grab";
+        case HotkeyAction::Count:
+            break;
+    }
+    return "unknown";
+}
+
+std::string_view hotkeyActionDisplayName(HotkeyAction action) {
+    switch (action) {
+        case HotkeyAction::Quit:
+            return "Quit stream";
+        case HotkeyAction::UngrabInput:
+            return "Release mouse and keyboard";
+        case HotkeyAction::ToggleFullScreen:
+            return "Toggle fullscreen";
+        case HotkeyAction::ToggleStatsOverlay:
+            return "Toggle stats overlay";
+        case HotkeyAction::ToggleMouseMode:
+            return "Toggle mouse mode";
+        case HotkeyAction::ToggleCursorHide:
+            return "Toggle cursor visibility";
+        case HotkeyAction::ToggleMinimize:
+            return "Minimize window";
+        case HotkeyAction::PasteText:
+            return "Paste clipboard text";
+        case HotkeyAction::TogglePointerRegionLock:
+            return "Toggle pointer region lock";
+        case HotkeyAction::QuitAndExit:
+            return "Quit stream and exit app";
+        case HotkeyAction::ToggleKeyboardGrab:
+            return "Toggle system-key capture";
+        case HotkeyAction::Count:
+            break;
+    }
+    return "Unknown action";
+}
+
+std::optional<HotkeyAction> parseHotkeyActionKey(std::string_view key) {
+    const std::string lower = lowerAscii(trimText(key));
+    for (std::size_t i = 0; i < hotkeyActionCount(); ++i) {
+        const HotkeyAction action = static_cast<HotkeyAction>(i);
+        if (hotkeyActionKey(action) == lower) {
+            return action;
+        }
+    }
+    return std::nullopt;
+}
+
+std::string hotkeyModifiersToString(std::uint8_t modifiers) {
+    std::string result;
+    auto append = [&result](const char* token) {
+        if (!result.empty()) {
+            result.push_back('+');
+        }
+        result += token;
+    };
+    if ((modifiers & ModCtrl) != 0) {
+        append("Ctrl");
+    }
+    if ((modifiers & ModAlt) != 0) {
+        append("Alt");
+    }
+    if ((modifiers & ModShift) != 0) {
+        append("Shift");
+    }
+    if ((modifiers & ModWin) != 0) {
+        append("Win");
+    }
+    return result;
+}
+
+bool parseHotkeyChord(std::string_view text, HotkeyChord& out, std::string* error) {
+    auto fail = [error](const std::string& message) {
+        if (error != nullptr) {
+            *error = message;
+        }
+        return false;
+    };
+    const std::string trimmed = trimText(text);
+    if (trimmed.empty()) {
+        return fail("hotkey chord is empty");
+    }
+
+    std::uint8_t modifiers = ModNone;
+    std::string key;
+    bool haveKey = false;
+
+    std::size_t start = 0;
+    while (start <= trimmed.size()) {
+        const std::size_t plus = trimmed.find('+', start);
+        const std::size_t end = (plus == std::string::npos) ? trimmed.size() : plus;
+        const std::string token = trimText(std::string_view(trimmed).substr(start, end - start));
+        if (token.empty()) {
+            return fail("hotkey chord contains an empty token");
+        }
+        const std::string lower = lowerAscii(token);
+        std::uint8_t modifierBit = ModNone;
+        if (lower == "ctrl" || lower == "control" || lower == "ctl") {
+            modifierBit = ModCtrl;
+        } else if (lower == "alt") {
+            modifierBit = ModAlt;
+        } else if (lower == "shift") {
+            modifierBit = ModShift;
+        } else if (lower == "win" || lower == "meta" || lower == "super" || lower == "cmd") {
+            modifierBit = ModWin;
+        }
+        if (modifierBit != ModNone) {
+            if ((modifiers & modifierBit) != 0) {
+                return fail("duplicate modifier '" + token + "'");
+            }
+            modifiers = static_cast<std::uint8_t>(modifiers | modifierBit);
+        } else {
+            const std::string canonical = canonicalKeyName(token);
+            if (canonical.empty()) {
+                return fail("unknown key '" + token + "'");
+            }
+            if (haveKey) {
+                return fail("hotkey chord has more than one non-modifier key");
+            }
+            key = canonical;
+            haveKey = true;
+        }
+        if (plus == std::string::npos) {
+            break;
+        }
+        start = plus + 1;
+    }
+
+    if (!haveKey) {
+        return fail("hotkey chord is missing a key");
+    }
+    if (modifiers == ModNone) {
+        return fail("hotkey chord must include at least one modifier");
+    }
+    if (key == "Delete" && modifiers == static_cast<std::uint8_t>(ModCtrl | ModAlt)) {
+        return fail("Ctrl+Alt+Delete is reserved by Windows");
+    }
+
+    out.modifiers = modifiers;
+    out.key = key;
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+std::string formatHotkeyChord(const HotkeyChord& chord) {
+    if (!chord.valid() || chord.modifiers == ModNone) {
+        return {};
+    }
+    return hotkeyModifiersToString(chord.modifiers) + "+" + chord.key;
+}
+
+std::vector<HotkeyPreset> HotkeyManager::presets() {
+    return {
+        makePreset("seconddesk-simple", "SecondDesk Simple (Ctrl+Alt)",
+                   "Recommended SecondDesk default: two-modifier chords such as Ctrl+Alt+M.", "Ctrl+Alt+"),
+        makePreset("moonlight-legacy", "Moonlight Classic (Ctrl+Alt+Shift)",
+                   "Matches Moonlight's original three-modifier chords such as Ctrl+Alt+Shift+M.",
+                   "Ctrl+Alt+Shift+"),
+        makePreset("seconddesk-alt", "SecondDesk Single-Modifier (Alt+Key)",
+                   "Smallest chords, for example Alt+M. May overlap application menu shortcuts.",
+                   "Alt+"),
+    };
+}
+
+std::string HotkeyManager::defaultPresetId() {
+    return "seconddesk-simple";
+}
+
+HotkeyManager::HotkeyManager() {
+    std::string ignoredError;
+    loadPreset(defaultPresetId(), &ignoredError);
+}
+
+std::size_t HotkeyManager::indexOf(HotkeyAction action) {
+    return static_cast<std::size_t>(action);
+}
+
+void HotkeyManager::applyPreset(const HotkeyPreset& preset) {
+    chords_ = {};
+    for (const auto& entry : preset.chords) {
+        HotkeyChord chord;
+        std::string ignoredError;
+        if (parseHotkeyChord(entry.second, chord, &ignoredError)) {
+            chords_[indexOf(entry.first)] = chord;
+        }
+    }
+    presetId_ = preset.id;
+}
+
+bool HotkeyManager::loadPreset(std::string_view presetId, std::string* error) {
+    for (const HotkeyPreset& preset : presets()) {
+        if (preset.id == presetId) {
+            applyPreset(preset);
+            if (error != nullptr) {
+                error->clear();
+            }
+            return true;
+        }
+    }
+    if (error != nullptr) {
+        *error = "unknown hotkey preset '" + std::string(presetId) + "'";
+    }
+    return false;
+}
+
+bool HotkeyManager::setChord(HotkeyAction action, std::string_view chordText, std::string* error) {
+    if (action == HotkeyAction::Count) {
+        if (error != nullptr) {
+            *error = "invalid hotkey action";
+        }
+        return false;
+    }
+    const std::string trimmed = trimText(chordText);
+    if (trimmed.empty()) {
+        clearChord(action);
+        if (error != nullptr) {
+            error->clear();
+        }
+        return true;
+    }
+    HotkeyChord parsed;
+    if (!parseHotkeyChord(trimmed, parsed, error)) {
+        return false;
+    }
+    chords_[indexOf(action)] = parsed;
+    return true;
+}
+
+bool HotkeyManager::clearChord(HotkeyAction action) {
+    if (action == HotkeyAction::Count) {
+        return false;
+    }
+    chords_[indexOf(action)] = HotkeyChord{};
+    return true;
+}
+
+std::optional<HotkeyChord> HotkeyManager::chord(HotkeyAction action) const {
+    if (action == HotkeyAction::Count) {
+        return std::nullopt;
+    }
+    const HotkeyChord& found = chords_[indexOf(action)];
+    if (!found.valid()) {
+        return std::nullopt;
+    }
+    return found;
+}
+
+bool HotkeyManager::isEnabled(HotkeyAction action) const {
+    return chord(action).has_value();
+}
+
+std::vector<std::pair<HotkeyAction, HotkeyAction>> HotkeyManager::findConflicts() const {
+    std::vector<std::pair<HotkeyAction, HotkeyAction>> conflicts;
+    for (std::size_t i = 0; i < hotkeyActionCount(); ++i) {
+        if (!chords_[i].valid()) {
+            continue;
+        }
+        for (std::size_t j = i + 1; j < hotkeyActionCount(); ++j) {
+            if (!chords_[j].valid()) {
+                continue;
+            }
+            if (chords_[i] == chords_[j]) {
+                conflicts.emplace_back(static_cast<HotkeyAction>(i), static_cast<HotkeyAction>(j));
+            }
+        }
+    }
+    return conflicts;
+}
+
+std::vector<std::pair<std::string, std::string>> HotkeyManager::toStreamSettings() const {
+    std::vector<std::pair<std::string, std::string>> settings;
+    settings.reserve(hotkeyActionCount());
+    for (std::size_t i = 0; i < hotkeyActionCount(); ++i) {
+        const HotkeyAction action = static_cast<HotkeyAction>(i);
+        std::string value;
+        if (chords_[i].valid()) {
+            value = formatHotkeyChord(chords_[i]);
+        }
+        settings.emplace_back(std::string("hotkey_") + std::string(hotkeyActionKey(action)), value);
+    }
+    return settings;
+}
+
+std::string HotkeyManager::toIni() const {
+    IniDocument doc;
+    for (const auto& entry : toStreamSettings()) {
+        doc.set("streamsettings", entry.first, entry.second);
+    }
+    return doc.serialize();
+}
+
+bool HotkeyManager::loadFromIni(std::string_view text, std::string* error) {
+    IniDocument doc;
+    std::string parseError;
+    if (!IniDocument::parse(text, doc, parseError)) {
+        if (error != nullptr) {
+            *error = parseError;
+        }
+        return false;
+    }
+
+    HotkeyManager loaded;
+    bool foundAny = false;
+
+    // Preferred: Moonlight-compatible [streamsettings] hotkey_<action> keys.
+    const IniDocument::Section* streamSettings = nullptr;
+    for (const IniDocument::Section& section : doc.sections()) {
+        if (section.name == "streamsettings") {
+            streamSettings = &section;
+            break;
+        }
+    }
+    if (streamSettings != nullptr) {
+        for (const IniDocument::Entry& entry : streamSettings->entries) {
+            if (entry.key.rfind("hotkey_", 0) != 0) {
+                continue;
+            }
+            const std::string actionName = entry.key.substr(7);
+            const std::optional<HotkeyAction> action = parseHotkeyActionKey(actionName);
+            if (!action.has_value()) {
+                continue;
+            }
+            foundAny = true;
+            if (!loaded.setChord(*action, entry.value, error)) {
+                return false;
+            }
+        }
+    }
+
+    // Also accept a compact [hotkeys] section with bare action names.
+    for (const IniDocument::Section& section : doc.sections()) {
+        if (section.name != "hotkeys") {
+            continue;
+        }
+        for (const IniDocument::Entry& entry : section.entries) {
+            const std::optional<HotkeyAction> action = parseHotkeyActionKey(entry.key);
+            if (!action.has_value()) {
+                continue;
+            }
+            foundAny = true;
+            if (!loaded.setChord(*action, entry.value, error)) {
+                return false;
+            }
+        }
+    }
+
+    if (foundAny) {
+        *this = std::move(loaded);
+    }
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+}  // namespace seconddesk::core

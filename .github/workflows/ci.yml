@@ -1,0 +1,165 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  formal-lean4:
+    name: Lean 4 formal proofs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache elan and Lean toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}
+
+      - name: Install elan
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build Lean 4 proofs
+        working-directory: formal
+        shell: bash
+        run: |
+          set -euo pipefail
+          lean --version
+          lake --version
+          lake build 2>&1 | tee /tmp/seconddesk-lean-build.log
+          lake build AxiomCheck 2>&1 | tee -a /tmp/seconddesk-lean-build.log
+
+      - name: Fail on sorry or custom axiom
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          if grep -RInE '\bsorry\b' formal --include='*.lean'; then
+            echo "::error::Forbidden sorry token found in formal Lean proofs"
+            status=1
+          fi
+          if grep -RInE '\bsorryAx\b' formal --include='*.lean' --exclude='AxiomCheck.lean'; then
+            echo "::error::Forbidden sorryAx token found in formal Lean proofs"
+            status=1
+          fi
+          if grep -RInE '^[[:space:]]*(private[[:space:]]+|protected[[:space:]]+)?axiom([[:space:]]|$)' formal --include='*.lean'; then
+            echo "::error::Custom axiom declaration found in formal Lean proofs"
+            status=1
+          fi
+          if grep -n 'sorryAx\|depends on disallowed axiom' /tmp/seconddesk-lean-build.log; then
+            echo "::error::Lean AxiomCheck reported sorryAx or a disallowed axiom"
+            status=1
+          fi
+          if [ "$status" -ne 0 ]; then
+            exit 1
+          fi
+          echo "No sorry tokens, custom axiom declarations, or disallowed axioms found."
+
+  linux-unit-tests:
+    name: Linux C++17 unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and test launcher core
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S launcher -B build/launcher -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/launcher --parallel
+          ctest --test-dir build/launcher --output-on-failure
+
+      - name: Build and test plugins
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S plugins -B build/plugins -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/plugins --parallel
+          ctest --test-dir build/plugins --output-on-failure
+
+  windows-build-and-test:
+    name: Windows launcher, plugins, and installer
+    runs-on: windows-2025
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure launcher
+        shell: pwsh
+        run: cmake -S launcher -B build/launcher -G "Visual Studio 17 2022" -A x64
+
+      - name: Build launcher (core, tests, SecondDeskLauncher.exe)
+        shell: pwsh
+        run: cmake --build build/launcher --config Release --parallel
+
+      - name: Run launcher CTest suite
+        shell: pwsh
+        run: ctest --test-dir build/launcher -C Release --output-on-failure
+
+      - name: Configure plugins
+        shell: pwsh
+        run: cmake -S plugins -B build/plugins -G "Visual Studio 17 2022" -A x64
+
+      - name: Build plugins (Windows executables and tests)
+        shell: pwsh
+        run: cmake --build build/plugins --config Release --parallel
+
+      - name: Run plugins CTest suite
+        shell: pwsh
+        run: ctest --test-dir build/plugins -C Release --output-on-failure
+
+      - name: Stage installer payload
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/windows/plugins | Out-Null
+          $launcher = Get-ChildItem -Path build/launcher -Recurse -Filter SecondDeskLauncher.exe | Select-Object -First 1
+          if (-not $launcher) { throw "SecondDeskLauncher.exe was not built" }
+          Copy-Item $launcher.FullName dist/windows/SecondDeskLauncher.exe -Force
+          $plugins = @(
+            "SecondDeskWebDav.exe",
+            "SecondDeskPrintRelay.exe",
+            "SecondDeskMicBridge.exe",
+            "SecondDeskDriverManager.exe",
+            "SecondDeskCurtain.exe",
+            "SecondDeskRemoteApp.exe"
+          )
+          foreach ($name in $plugins) {
+            $binary = Get-ChildItem -Path build/plugins -Recurse -Filter $name | Select-Object -First 1
+            if (-not $binary) { throw "$name was not built" }
+            Copy-Item $binary.FullName "dist/windows/plugins/$name" -Force
+          }
+          Get-ChildItem dist/windows -Recurse | Select-Object FullName, Length
+
+      - name: Compile installer sanity check
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $command = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($command) { $iscc = $command.Source }
+          }
+          if (-not $iscc) {
+            Write-Host "::warning::ISCC.exe not present; skipping installer compile sanity check"
+            exit 0
+          }
+          & $iscc "/DAllowMissingPayload=1" "installer\SecondDesk.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          Get-ChildItem installer\Output | Select-Object Name, Length

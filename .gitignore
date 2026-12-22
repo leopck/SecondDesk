@@ -1,0 +1,47 @@
+# Build directories
+/build/
+/build-*/
+/out/
+/dist/
+cmake-build-*/
+/launcher/build/
+/plugins/build/
+
+# Installer output
+/installer/Output/
+/installer/dist/
+
+# Lean 4 build artifacts
+/formal/.lake/
+/formal/build/
+
+# Compiled objects and binaries
+*.o
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.a
+*.so
+*.dylib
+*.exe
+*.dll
+
+# Visual Studio / CMake user files
+.vs/
+*.user
+*.suo
+CMakeUserPresets.json
+
+# Editor and OS files
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Logs and temporary files
+*.log
+*.tmp

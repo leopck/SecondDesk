@@ -1,0 +1,9 @@
+name = "SecondDesk"
+version = "0.1.0"
+defaultTargets = ["SecondDesk", "AxiomCheck"]
+
+[[lean_lib]]
+name = "SecondDesk"
+
+[[lean_lib]]
+name = "AxiomCheck"

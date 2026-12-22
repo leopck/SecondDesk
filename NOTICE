@@ -1,0 +1,90 @@
+SecondDesk — Legal Notice and Attribution
+=========================================
+
+License
+-------
+SecondDesk is free software licensed under the GNU General Public License,
+version 3 (GPLv3). The complete license text is in the LICENSE file.
+
+SecondDesk is an umbrella distribution built on GPLv3 upstream projects.
+GPLv3 license continuity is preserved across SecondDesk and all upstream
+forks; no upstream GPLv3 work is relicensed under different terms. Original
+copyright notices, attribution, and license texts inside the upstream source
+trees are preserved and remain in force. Where SecondDesk modifies or extends
+those works, the resulting combined works are conveyed under GPLv3 as well.
+
+Based on Sunshine (LizardByte)
+------------------------------
+Host streaming engine, display capture, hardware encoders, input handling,
+configuration, web UI, clipboard protocol, and stream control derive from
+Sunshine:
+
+  https://github.com/LizardByte/Sunshine
+  Copyright (c) LizardByte and contributors
+  License: GNU General Public License v3.0 (see upstream/LICENSE)
+
+SecondDesk thin fork: https://github.com/leopck/Sunshine
+(branch productivity/windows, commit pinned by each SecondDesk release)
+
+Based on Moonlight (Moonlight Game Streaming Project)
+------------------------------------------------------
+Client application, streaming protocol library, input handling, and settings
+derive from Moonlight:
+
+  https://github.com/moonlight-stream/moonlight-qt
+  https://github.com/moonlight-stream/moonlight-common-c
+  Copyright (c) Moonlight Game Streaming Project and contributors
+  License: GNU General Public License v3.0 (see upstream LICENSE files)
+
+SecondDesk thin forks:
+  https://github.com/leopck/moonlight-qt
+  https://github.com/leopck/moonlight-common-c
+  (branch productivity/windows, commit pinned by each SecondDesk release)
+
+Corresponding source availability
+---------------------------------
+Complete corresponding source for every distributed SecondDesk binary
+release is available publicly:
+
+  1. SecondDesk umbrella (launcher, installer scripts, plugins, Lean 4
+     proofs, documentation):
+       https://github.com/leopck/SecondDesk
+  2. Exact pinned revisions of all three upstream forks are recorded in the
+     SecondDesk release tag's git submodules and in its release manifest.
+  3. Upstream projects and their full source history:
+       https://github.com/LizardByte/Sunshine
+       https://github.com/moonlight-stream/moonlight-qt
+       https://github.com/moonlight-stream/moonlight-common-c
+
+Every SecondDesk source and binary release is accompanied by its matching
+source tag; the build scripts and CI workflows in this repository document
+how the binaries are produced from that source.
+
+Trademark-clean SecondDesk branding
+-----------------------------------
+"SecondDesk" is an independent project name and branding. SecondDesk is not
+affiliated with, sponsored by, or endorsed by LizardByte, the Moonlight Game
+Streaming Project, Microsoft Corporation, NVIDIA Corporation, Valve
+Corporation, or any hardware or driver vendor. Upstream names such as
+"Sunshine", "Moonlight", "Windows", "Xbox", and "Steam" are the property of
+their respective owners and appear here only for factual attribution and
+interoperability descriptions. No upstream logos or trademarks are used as
+SecondDesk product branding; SecondDesk binaries use the SecondDesk name.
+
+Third-party components and optional driver add-ons
+--------------------------------------------------
+SecondDesk includes or interacts with independent third-party software under
+its own licenses. The upstream license texts shipped with those components
+remain in their source trees and installed packages.
+
+Phase 3 driver add-ons (SudoVDA virtual display driver, USB/IP components
+usbipd-win and usbip-win2, and WinFsp) are separate, independent works. They
+are not linked into SecondDesk executables and are not bundled in the main
+installer payload. SecondDeskDriverManager verifies SHA-256 digests and
+executes separately downloaded official installers only as separate programs,
+in GPLv3 "mere aggregate" form, and displays each add-on's own license and
+upstream source URL before installation or execution. Each add-on's license
+and redistribution terms remain its own; SecondDesk does not relicense
+third-party drivers.
+
+See CREDITS.md for the full credits and upstream links.
