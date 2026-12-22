@@ -425,13 +425,13 @@ void setReceiveTimeout(SocketHandle socket, DWORD milliseconds) {
 bool makeDeviceClient(EDataFlow flow, IAudioClient** client) {
     IMMDeviceEnumerator* enumerator = nullptr;
     IMMDevice* device = nullptr;
-    HRESULT result = CoCreateInstance(CLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL,
-        IID_IMMDeviceEnumerator, reinterpret_cast<void**>(&enumerator));
+    HRESULT result = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+        __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&enumerator));
     if (SUCCEEDED(result)) {
         result = enumerator->GetDefaultAudioEndpoint(flow, eConsole, &device);
     }
     if (SUCCEEDED(result)) {
-        result = device->Activate(IID_IAudioClient, CLSCTX_ALL, nullptr,
+        result = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
                                   reinterpret_cast<void**>(client));
     }
     releaseCom(device);
@@ -485,7 +485,7 @@ int runWasapiClient(const std::string& host, std::uint16_t port, bool tcp,
             200000, 0, &format, nullptr);
     }
     if (audio != nullptr && SUCCEEDED(result)) {
-        result = audio->GetService(IID_IAudioCaptureClient,
+        result = audio->GetService(__uuidof(IAudioCaptureClient),
                                    reinterpret_cast<void**>(&capture));
     }
     if (capture == nullptr || FAILED(result) || FAILED(audio->Start())) {
@@ -582,7 +582,7 @@ int runWasapiHost(const std::string& address, std::uint16_t port, bool tcp,
         AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
         200000, 0, &format, nullptr);
     if (audio != nullptr && SUCCEEDED(result)) {
-        result = audio->GetService(IID_IAudioRenderClient,
+        result = audio->GetService(__uuidof(IAudioRenderClient),
                                    reinterpret_cast<void**>(&render));
         if (SUCCEEDED(result)) {
             result = audio->Start();
