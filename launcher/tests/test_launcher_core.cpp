@@ -227,7 +227,10 @@ void testProfileManager() {
         "[launcher]\nactive_profile=p1\n[profile p1]\nname=P1\nyuv444=maybe\n", &error));
     CHECK_TRUE(!rejected.loadFromString("# empty\n", &error));
 
-    // Moonlight and Sunshine setting maps.
+    // Moonlight and Sunshine setting maps (query fresh defaults; earlier mutations reallocated/removed).
+    ProfileManager defaultsForExport;
+    productivity = defaultsForExport.find(kProductivityProfileId);
+    gaming = defaultsForExport.find(kGamingProfileId);
     if (productivity != nullptr) {
         const auto moonlight = ProfileManager::toMoonlightSettings(*productivity);
         bool hasWidth = false;
