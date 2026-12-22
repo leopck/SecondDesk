@@ -31,10 +31,10 @@
 ; Set /DAllowMissingPayload=1 only for installer syntax checks without release
 ; binaries. Normal release builds must provide the complete payload.
 #ifndef AllowMissingPayload
-  #define AllowMissingPayload 0
+  #define AllowMissingPayload "0"
 #endif
 
-#if !AllowMissingPayload
+#if Str(AllowMissingPayload) != "1"
   #if !FileExists(PayloadDir + "\SecondDeskLauncher.exe")
     #error "Missing payload: dist/windows/SecondDeskLauncher.exe. Build release payload or pass /DAllowMissingPayload=1 for a syntax check."
   #endif
