@@ -263,12 +263,6 @@ void testProfileManager() {
         CHECK_EQ(sunshine[1].first, std::string("adaptive_bitrate"));
         CHECK_EQ(sunshine[2].first, std::string("static_screen_refinement"));
 
-        const std::string ini = ProfileManager::toMoonlightIni(
-            *productivity, {{"hotkey_quit", "Ctrl+Alt+Q"}});
-        CHECK_TRUE(ini.find("[streamsettings]") != std::string::npos);
-        CHECK_TRUE(ini.find("shareclipboard=true") != std::string::npos);
-        CHECK_TRUE(ini.find("hotkey_quit=Ctrl+Alt+Q") != std::string::npos);
-
         const std::vector<std::string> cli =
             ProfileManager::toMoonlightCliArguments(*productivity, "192.168.1.20");
         CHECK_EQ(cli.size(), static_cast<std::size_t>(22));
@@ -305,6 +299,8 @@ void testProfileManager() {
 }
 
 void testHotkeyManager() {
+    CHECK_EQ(kHotkeyActionCount, static_cast<std::size_t>(12));
+    CHECK_EQ(hotkeyActionKey(HotkeyAction::Hud), std::string_view("hud"));
     HotkeyManager manager;
     CHECK_EQ(manager.presetId(), std::string("seconddesk-simple"));
     CHECK_TRUE(manager.chord(HotkeyAction::ToggleMouseMode).has_value());
@@ -322,6 +318,8 @@ void testHotkeyManager() {
              std::string("Ctrl+Alt+Shift+E"));
     CHECK_EQ(formatHotkeyChord(*manager.chord(HotkeyAction::ToggleKeyboardGrab)),
              std::string("Ctrl+Alt+Shift+K"));
+    CHECK_EQ(formatHotkeyChord(*manager.chord(HotkeyAction::Hud)),
+             std::string("Ctrl+Alt+Shift+H"));
 
     CHECK_TRUE(manager.loadPreset("seconddesk-alt", &error));
     CHECK_EQ(formatHotkeyChord(*manager.chord(HotkeyAction::PasteText)), std::string("Alt+V"));
@@ -345,6 +343,10 @@ void testHotkeyManager() {
     CHECK_EQ(formatHotkeyChord(chord), std::string("Ctrl+Alt+7"));
     CHECK_TRUE(parseHotkeyChord("Ctrl+Alt+F12", chord, &error));
     CHECK_EQ(formatHotkeyChord(chord), std::string("Ctrl+Alt+F12"));
+    CHECK_TRUE(parseHotkeyChord("F9", chord, &error));
+    CHECK_EQ(formatHotkeyChord(chord), std::string("F9"));
+    CHECK_TRUE(parseHotkeyChord("f24", chord, &error));
+    CHECK_EQ(formatHotkeyChord(chord), std::string("F24"));
 
     CHECK_TRUE(!parseHotkeyChord("", chord, &error));
     CHECK_TRUE(!parseHotkeyChord("M", chord, &error));
@@ -355,6 +357,7 @@ void testHotkeyManager() {
     CHECK_TRUE(!parseHotkeyChord("Ctrl++M", chord, &error));
     CHECK_TRUE(!parseHotkeyChord("Ctrl+Alt+Delete", chord, &error));
     CHECK_TRUE(!parseHotkeyChord("Ctrl+Alt+F25", chord, &error));
+    CHECK_TRUE(!parseHotkeyChord("F25", chord, &error));
 
     // Customization, conflicts, and clear.
     CHECK_TRUE(manager.setChord(HotkeyAction::UngrabInput, "Alt+M", &error));
@@ -367,12 +370,18 @@ void testHotkeyManager() {
     CHECK_TRUE(!manager.isEnabled(HotkeyAction::ToggleStatsOverlay));
     CHECK_TRUE(!manager.setChord(HotkeyAction::Quit, "NotAChord", &error));
 
-    // INI round-trip including cleared actions.
-    const std::string ini = manager.toIni();
-    CHECK_TRUE(ini.find("[streamsettings]") != std::string::npos);
-    CHECK_TRUE(ini.find("hotkey_toggle_mouse_mode=Alt+M") != std::string::npos);
-    CHECK_TRUE(ini.find("hotkey_ungrab_input=Alt+F2") != std::string::npos);
-    CHECK_TRUE(ini.find("hotkey_toggle_stats_overlay=") != std::string::npos);
+    // Launcher settings round-trip including cleared actions.
+    std::string ini = "[streamsettings]\n";
+    for (const auto& entry : manager.toStreamSettings()) {
+        ini += entry.first + "=" + entry.second + "\n";
+    }
+    CHECK_TRUE(ini.find("hotkey_mousemode=Alt+M") != std::string::npos);
+    CHECK_TRUE(ini.find("hotkey_ungrab=Alt+F2") != std::string::npos);
+    CHECK_TRUE(ini.find("hotkey_stats=") != std::string::npos);
+    CHECK_EQ(manager.toCommandLineArgument(),
+             std::string("quit=Alt+Q;ungrab=Alt+F2;fullscreen=Alt+X;stats=;mousemode=Alt+M;cursor=Alt+C;"
+                         "minimize=Alt+D;pastetext=Alt+V;regionlock=Alt+L;quitexit=Alt+E;keyboardgrab=Alt+K;"
+                         "hud=Alt+H"));
 
     HotkeyManager reloaded;
     CHECK_TRUE(reloaded.loadFromIni(ini, &error));
@@ -382,10 +391,23 @@ void testHotkeyManager() {
 
     // Compact [hotkeys] syntax and malformed input.
     HotkeyManager compact;
-    CHECK_TRUE(compact.loadFromIni("[hotkeys]\nquit=Ctrl+Alt+Q\npaste_text=Alt+V\n", &error));
+    CHECK_TRUE(compact.loadFromIni("[hotkeys]\nquit=Ctrl+Alt+Q\npastetext=Alt+V\n", &error));
     CHECK_EQ(formatHotkeyChord(*compact.chord(HotkeyAction::Quit)), std::string("Ctrl+Alt+Q"));
     CHECK_EQ(formatHotkeyChord(*compact.chord(HotkeyAction::PasteText)), std::string("Alt+V"));
     CHECK_EQ(formatHotkeyChord(*compact.chord(HotkeyAction::ToggleMouseMode)), std::string("Ctrl+Alt+M"));
+
+    // RC6 action names load correctly and only contract names are saved.
+    HotkeyManager migrated;
+    CHECK_TRUE(migrated.loadFromIni(
+        "[streamsettings]\nhotkey_toggle_mouse_mode=Alt+M\nhotkey_ungrab_input=Alt+F2\n", &error));
+    std::string migratedText;
+    for (const auto& entry : migrated.toStreamSettings()) {
+        migratedText += entry.first + "=" + entry.second + "\n";
+    }
+    CHECK_TRUE(migratedText.find("hotkey_mousemode=Alt+M") != std::string::npos);
+    CHECK_TRUE(migratedText.find("hotkey_ungrab=Alt+F2") != std::string::npos);
+    CHECK_TRUE(migratedText.find("hotkey_toggle_mouse_mode") == std::string::npos);
+    CHECK_TRUE(migratedText.find("hotkey_ungrab_input") == std::string::npos);
 
     HotkeyManager bad;
     CHECK_TRUE(!bad.loadFromIni("[streamsettings]\nhotkey_quit=NoModifier\n", &error));
@@ -549,7 +571,7 @@ void testSunshineController() {
 
 void testPluginRegistry() {
     PluginRegistry registry;
-    CHECK_EQ(registry.plugins().size(), static_cast<std::size_t>(6));
+    CHECK_EQ(registry.plugins().size(), static_cast<std::size_t>(5));
     CHECK_EQ(registry.drivers().size(), static_cast<std::size_t>(4));
 
     // Unique ids and non-empty metadata.
@@ -598,7 +620,12 @@ void testPluginRegistry() {
     CHECK_TRUE(registry.findPlugin("mic-bridge") != nullptr);
     CHECK_TRUE(registry.findPlugin("driver-manager") != nullptr);
     CHECK_TRUE(registry.findPlugin("curtain-mode") != nullptr);
-    CHECK_TRUE(registry.findPlugin("remoteapp") != nullptr);
+    CHECK_TRUE(registry.findPlugin("remoteapp") == nullptr);
+    CHECK_TRUE(!registry.findPlugin("webdav-bridge")->launchable);
+    CHECK_TRUE(!registry.findPlugin("print-relay")->launchable);
+    CHECK_TRUE(!registry.findPlugin("mic-bridge")->launchable);
+    CHECK_TRUE(registry.findPlugin("driver-manager")->launchable);
+    CHECK_TRUE(registry.findPlugin("curtain-mode")->launchable);
     CHECK_TRUE(registry.findPlugin("missing") == nullptr);
     CHECK_TRUE(registry.findDriver("usbipd-win") != nullptr);
     CHECK_TRUE(registry.findDriver("usbip-win2") != nullptr);

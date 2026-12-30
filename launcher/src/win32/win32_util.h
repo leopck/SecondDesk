@@ -41,6 +41,5 @@ bool launchProcess(const std::wstring& executable,
 bool launchElevated(const std::wstring& executable,
                     const std::wstring& arguments,
                     std::wstring& error);
-std::wstring generateRandomToken(std::size_t bytes = 16);
 
 }  // namespace seconddesk::win32

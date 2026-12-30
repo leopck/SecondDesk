@@ -706,17 +706,4 @@ std::vector<std::string> ProfileManager::toMoonlightCliArguments(
     return args;
 }
 
-std::string ProfileManager::toMoonlightIni(
-    const StreamProfile& profile,
-    const std::vector<std::pair<std::string, std::string>>& extraStreamSettings) {
-    IniDocument doc;
-    for (const auto& entry : toMoonlightSettings(profile)) {
-        doc.set("streamsettings", entry.first, entry.second);
-    }
-    for (const auto& entry : extraStreamSettings) {
-        doc.set("streamsettings", entry.first, entry.second);
-    }
-    return doc.serialize();
-}
-
 }  // namespace seconddesk::core

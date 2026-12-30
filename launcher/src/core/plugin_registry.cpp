@@ -112,8 +112,8 @@ PluginRegistry::PluginRegistry() {
             "SecondDeskWebDav.exe --root <host-folder> --port 8090 --token <secret> "
             "--user seconddesk --password <secret> ; net use Z: http://127.0.0.1:8090/ "
             "/user:seconddesk <secret>",
-            "User-mode loopback WebDAV only; does not use SMB port 445 and is not a "
-            "native kernel filesystem.",
+            "Not available yet. Drive redirection needs the bulk connection; this helper alone is not a tunnel.",
+            false,
         },
         PluginTool{
             "print-relay",
@@ -126,7 +126,8 @@ PluginRegistry::PluginRegistry() {
             "Host: SecondDeskPrintRelay.exe --host --spool-dir <dir> --connect <client>:9100 "
             "--token <secret> ; Client: SecondDeskPrintRelay.exe --client --bind 127.0.0.1:9100 "
             "--token <secret> --print",
-            "Transfers PDF spool files only; the host must produce PDF print output.",
+            "Not available yet. Print redirection needs the bulk connection; this helper alone is not a tunnel.",
+            false,
         },
         PluginTool{
             "mic-bridge",
@@ -139,8 +140,8 @@ PluginRegistry::PluginRegistry() {
             "Client: SecondDeskMicBridge.exe --client --connect <host>:9200 [--transport udp|tcp] "
             "[--mute] ; Host: SecondDeskMicBridge.exe --host --bind 127.0.0.1:9200 "
             "[--transport udp|tcp]",
-            "PCM audio only. On Windows the host renders to a WASAPI playback endpoint; "
-            "a virtual audio cable is needed to expose it as a microphone to apps.",
+            "Not available yet. Microphone redirection needs the bulk connection; this helper alone is not a tunnel.",
+            false,
         },
         PluginTool{
             "driver-manager",
@@ -167,18 +168,6 @@ PluginRegistry::PluginRegistry() {
             "Unlocked-session curtain approximation only; NOT Winlogon lock-screen or "
             "independent-session isolation.",
         },
-        PluginTool{
-            "remoteapp",
-            "RemoteApp Window Tracker",
-            "SecondDeskRemoteApp.exe",
-            PluginPhase::Phase4,
-            RoleScope::Host,
-            "Experimental window and owned-popup geometry tracker that emits JSON "
-            "updates for window-scoped streaming.",
-            "SecondDeskRemoteApp.exe [--pid PID | --title SUBSTRING | --window HANDLE]",
-            "Experimental geometry tracking only; no RDP RAIL shell integration or "
-            "per-window process isolation.",
-        },
     };
 
     drivers_ = {
@@ -191,7 +180,7 @@ PluginRegistry::PluginRegistry() {
             RoleScope::Host,
             true,
             false,
-            "Signed Windows Indirect Display Driver for host-side virtual monitors.",
+            "Only launches an official installer that you download yourself; no virtual display driver is bundled.",
         },
         DriverAddon{
             "usbipd-win",
@@ -202,7 +191,7 @@ PluginRegistry::PluginRegistry() {
             RoleScope::ClientOnly,
             true,
             false,
-            "Client-role exporter for USB devices attached to the client machine.",
+            "Only launches an official installer that you download yourself; no USB driver is downloaded or bundled.",
         },
         DriverAddon{
             "usbip-win2",
@@ -213,7 +202,7 @@ PluginRegistry::PluginRegistry() {
             RoleScope::HostOnly,
             true,
             false,
-            "Host-role VHCI driver that imports devices exported by a USB/IP server.",
+            "Only launches an official installer that you download yourself; no USB driver is downloaded or bundled.",
         },
         DriverAddon{
             "winfsp",
@@ -224,7 +213,7 @@ PluginRegistry::PluginRegistry() {
             RoleScope::Client,
             true,
             false,
-            "Optional client-side native filesystem and drive-letter backend.",
+            "Only launches an official installer that you download yourself; no filesystem driver is bundled.",
         },
     };
 }

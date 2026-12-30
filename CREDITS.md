@@ -56,13 +56,16 @@ All SecondDesk-specific code in this repository is licensed under GPLv3:
 - **Rebase tooling** (`scripts/rebase-upstream.sh`): fetches upstream
   `master` for all three forks, reports ahead/behind status, rebases thin
   branches, and verifies the clipboard mirror with `cmp`.
-- **Phase 2–4 plugins** (`plugins/`): WebDAV loopback drive bridge, PDF print
-  relay, microphone bridge, signed driver add-on manager, privacy curtain,
-  and experimental window-scoped RemoteApp tracker.
+- **Helper plugins** (`plugins/`): low-level WebDAV, PDF, and microphone
+  helpers, a signed driver add-on manager, and a privacy curtain. Drive, print,
+  and microphone launcher actions remain unavailable until the bulk connection
+  provides their tunnel. Driver entries only run official installers that the
+  user downloads.
 - **Lean 4 formal verification** (`formal/`): machine-checked invariants for
-  clipboard negotiation/ACL/flow-control, AIMD bitrate bounds, static
-  refinement, hover-settle mouse sequencing, WebDAV path confinement,
-  reconnect backoff, and curtain teardown.
+  abstract models of clipboard negotiation/ACL/flow-control, AIMD bitrate
+  bounds, static refinement, hover-settle mouse sequencing, WebDAV path
+  confinement, reconnect backoff, and curtain teardown. These models do not
+  prove the C++ code or its Win32 and GPU behavior.
 
 ## Upstream dependencies
 
@@ -77,10 +80,10 @@ in the upstream source trees and redistribution packages. See
 
 These are independent, signed third-party projects. They are not linked into
 SecondDesk and are not bundled in the main installer payload.
-`SecondDeskDriverManager.exe` verifies the SHA-256 digest and Authenticode
-signature of separately downloaded installers, prints each add-on's license
-and upstream source URL, and invokes official installers only in separate
-GPLv3 "mere aggregate" form.
+`SecondDeskDriverManager.exe` only launches official installers that the user
+downloads. It verifies each installer's SHA-256 digest and Authenticode
+signature, prints its license and upstream source URL, and runs it as a
+separate GPLv3 "mere aggregate" work. It never downloads a driver.
 
 | Add-on | Upstream | Notes |
 |---|---|---|
@@ -89,7 +92,7 @@ GPLv3 "mere aggregate" form.
 | `usbip-win2` | <https://github.com/vadimgrn/usbip-win2> | BSD 2-Clause USB/IP VHCI importer; Host Only. |
 | WinFsp | <https://github.com/winfsp/winfsp> | GPLv3 with a FOSS special exception (commercial licensing available); optional client-side drive-letter backend; Client Only or Workstation. |
 
-Every add-on's license and source offer remain its own; consult the upstream
+Every add-on's license and source offer remains its own. Consult the upstream
 repository and the license text shown by `SecondDeskDriverManager` before
 installing.
 

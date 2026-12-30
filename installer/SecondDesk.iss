@@ -9,7 +9,8 @@
 ; under dist/windows/ before compiling:
 ;   dist/windows/SecondDeskLauncher.exe
 ;   dist/windows/plugins/SecondDesk*.exe
-;   dist/windows/moonlight/*            (Moonlight portable build)
+;   dist/windows/moonlight/x64/*        (Moonlight client, no portable.dat)
+;   dist/windows/moonlight/arm64/*      (Moonlight client, no portable.dat)
 ;   dist/windows/sunshine/Sunshine-Windows-AMD64-installer.msi
 ;   dist/windows/sunshine/Sunshine-Windows-ARM64-installer.msi
 ;
@@ -19,7 +20,7 @@
 ; SecondDeskDriverManager in GPLv3 mere-aggregate mode.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.0-rc6"
+  #define MyAppVersion "0.2.0-rc7"
 #endif
 
 ; Default payload path is resolved against the script directory so compilation
@@ -28,40 +29,35 @@
   #define PayloadDir SourcePath + "\..\dist\windows"
 #endif
 
-; Set /DAllowMissingPayload=1 only for installer syntax checks without release
-; binaries. Normal release builds must provide the complete payload.
-#ifndef AllowMissingPayload
-  #define AllowMissingPayload "0"
+#if !FileExists(PayloadDir + "\SecondDeskLauncher.exe")
+  #error "Missing payload: dist/windows/SecondDeskLauncher.exe"
 #endif
-
-#if Str(AllowMissingPayload) != "1"
-  #if !FileExists(PayloadDir + "\SecondDeskLauncher.exe")
-    #error "Missing payload: dist/windows/SecondDeskLauncher.exe. Build release payload or pass /DAllowMissingPayload=1 for a syntax check."
-  #endif
-  #if !FileExists(PayloadDir + "\plugins\SecondDeskWebDav.exe")
-    #error "Missing payload: dist/windows/plugins/SecondDeskWebDav.exe"
-  #endif
-  #if !FileExists(PayloadDir + "\plugins\SecondDeskPrintRelay.exe")
-    #error "Missing payload: dist/windows/plugins/SecondDeskPrintRelay.exe"
-  #endif
-  #if !FileExists(PayloadDir + "\plugins\SecondDeskMicBridge.exe")
-    #error "Missing payload: dist/windows/plugins/SecondDeskMicBridge.exe"
-  #endif
-  #if !FileExists(PayloadDir + "\plugins\SecondDeskDriverManager.exe")
-    #error "Missing payload: dist/windows/plugins/SecondDeskDriverManager.exe"
-  #endif
-  #if !FileExists(PayloadDir + "\plugins\SecondDeskCurtain.exe")
-    #error "Missing payload: dist/windows/plugins/SecondDeskCurtain.exe"
-  #endif
-  #if !FileExists(PayloadDir + "\plugins\SecondDeskRemoteApp.exe")
-    #error "Missing payload: dist/windows/plugins/SecondDeskRemoteApp.exe"
-  #endif
-  #if !FileExists(PayloadDir + "\moonlight\Moonlight.exe")
-    #error "Missing payload: dist/windows/moonlight/Moonlight.exe"
-  #endif
-  #if !FileExists(PayloadDir + "\sunshine\Sunshine-Windows-AMD64-installer.msi") && !FileExists(PayloadDir + "\sunshine\Sunshine-Windows-ARM64-installer.msi")
-    #error "Missing payload: dist/windows/sunshine/Sunshine-Windows-AMD64-installer.msi or ARM64 MSI"
-  #endif
+#if !FileExists(PayloadDir + "\plugins\SecondDeskWebDav.exe")
+  #error "Missing payload: dist/windows/plugins/SecondDeskWebDav.exe"
+#endif
+#if !FileExists(PayloadDir + "\plugins\SecondDeskPrintRelay.exe")
+  #error "Missing payload: dist/windows/plugins/SecondDeskPrintRelay.exe"
+#endif
+#if !FileExists(PayloadDir + "\plugins\SecondDeskMicBridge.exe")
+  #error "Missing payload: dist/windows/plugins/SecondDeskMicBridge.exe"
+#endif
+#if !FileExists(PayloadDir + "\plugins\SecondDeskDriverManager.exe")
+  #error "Missing payload: dist/windows/plugins/SecondDeskDriverManager.exe"
+#endif
+#if !FileExists(PayloadDir + "\plugins\SecondDeskCurtain.exe")
+  #error "Missing payload: dist/windows/plugins/SecondDeskCurtain.exe"
+#endif
+#if !FileExists(PayloadDir + "\moonlight\x64\Moonlight.exe")
+  #error "Missing payload: dist/windows/moonlight/x64/Moonlight.exe"
+#endif
+#if !FileExists(PayloadDir + "\moonlight\arm64\Moonlight.exe")
+  #error "Missing payload: dist/windows/moonlight/arm64/Moonlight.exe"
+#endif
+#if !FileExists(PayloadDir + "\sunshine\Sunshine-Windows-AMD64-installer.msi")
+  #error "Missing payload: dist/windows/sunshine/Sunshine-Windows-AMD64-installer.msi"
+#endif
+#if !FileExists(PayloadDir + "\sunshine\Sunshine-Windows-ARM64-installer.msi")
+  #error "Missing payload: dist/windows/sunshine/Sunshine-Windows-ARM64-installer.msi"
 #endif
 
 [Setup]
@@ -105,31 +101,35 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"
 Name: "drivers"; Description: "Open driver manager for optional Phase 3 driver add-ons (third-party, mere aggregate)"; GroupDescription: "Optional Phase 3 driver add-ons:"; Flags: unchecked
-Name: "drivers\sudovda"; Description: "SudoVDA virtual display driver (Host Only or Workstation)"; Flags: unchecked
-Name: "drivers\usbipd"; Description: "USB/IP exporter usbipd-win (Client Only)"; Flags: unchecked
-Name: "drivers\usbipwin2"; Description: "USB/IP importer usbip-win2 (Host Only)"; Flags: unchecked
-Name: "drivers\winfsp"; Description: "WinFsp native filesystem driver (Client Only or Workstation)"; Flags: unchecked
+Name: "drivers\sudovda"; Description: "Show SudoVDA notice only; download the official installer yourself (Host Only or Workstation)"; Flags: unchecked
+Name: "drivers\usbipd"; Description: "Show usbipd-win notice only; download the official installer yourself (Client Only)"; Flags: unchecked
+Name: "drivers\usbipwin2"; Description: "Show usbip-win2 notice only; download the official installer yourself (Host Only)"; Flags: unchecked
+Name: "drivers\winfsp"; Description: "Show WinFsp notice only; download the official installer yourself (Client Only or Workstation)"; Flags: unchecked
+
+[InstallDelete]
+; Never enable Moonlight's current-directory settings under Program Files.
+Type: files; Name: "{app}\client\portable.dat"
 
 [Files]
 ; Launcher, plugin tools, and legal notices install for every role.
-Source: "{#PayloadDir}\SecondDeskLauncher.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "{#PayloadDir}\plugins\SecondDeskWebDav.exe"; DestDir: "{app}\tools"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "{#PayloadDir}\plugins\SecondDeskPrintRelay.exe"; DestDir: "{app}\tools"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "{#PayloadDir}\plugins\SecondDeskMicBridge.exe"; DestDir: "{app}\tools"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "{#PayloadDir}\plugins\SecondDeskDriverManager.exe"; DestDir: "{app}\tools"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "{#PayloadDir}\plugins\SecondDeskCurtain.exe"; DestDir: "{app}\tools"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "{#PayloadDir}\plugins\SecondDeskRemoteApp.exe"; DestDir: "{app}\tools"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#PayloadDir}\SecondDeskLauncher.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\plugins\SecondDeskWebDav.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "{#PayloadDir}\plugins\SecondDeskPrintRelay.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "{#PayloadDir}\plugins\SecondDeskMicBridge.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "{#PayloadDir}\plugins\SecondDeskDriverManager.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "{#PayloadDir}\plugins\SecondDeskCurtain.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}\licenses"; DestName: "LICENSE"; Flags: ignoreversion
 Source: "..\NOTICE"; DestDir: "{app}\licenses"; DestName: "NOTICE"; Flags: ignoreversion
 Source: "..\CREDITS.md"; DestDir: "{app}\licenses"; DestName: "CREDITS.md"; Flags: ignoreversion
 
-; Client role: Moonlight Game Streaming Project client binaries.
-Source: "{#PayloadDir}\moonlight\*"; DestDir: "{app}\client"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist; Check: RoleIncludesClient
+; Client role: stage both architectures and install only the matching client.
+Source: "{#PayloadDir}\moonlight\x64\*"; DestDir: "{app}\client"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: X64ClientArchitecture
+Source: "{#PayloadDir}\moonlight\arm64\*"; DestDir: "{app}\client"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: Arm64ClientArchitecture
 
 ; Host role: Sunshine MSI payload. The MSI's deferred custom actions register
 ; and start the isolated LocalSystem service "SunshineService".
-Source: "{#PayloadDir}\sunshine\Sunshine-Windows-AMD64-installer.msi"; DestDir: "{app}\host\sunshine"; Flags: ignoreversion skipifsourcedoesntexist; Check: RoleIncludesHost
-Source: "{#PayloadDir}\sunshine\Sunshine-Windows-ARM64-installer.msi"; DestDir: "{app}\host\sunshine"; Flags: ignoreversion skipifsourcedoesntexist; Check: RoleIncludesHost
+Source: "{#PayloadDir}\sunshine\Sunshine-Windows-AMD64-installer.msi"; DestDir: "{app}\host\sunshine"; Flags: ignoreversion; Check: RoleIncludesHost
+Source: "{#PayloadDir}\sunshine\Sunshine-Windows-ARM64-installer.msi"; DestDir: "{app}\host\sunshine"; Flags: ignoreversion; Check: RoleIncludesHost
 
 [Icons]
 Name: "{group}\SecondDesk"; Filename: "{app}\SecondDeskLauncher.exe"; Comment: "SecondDesk Unified Launcher"
@@ -221,6 +221,16 @@ begin
   Result := Pos('ARM64', Uppercase(Arch)) > 0;
 end;
 
+function X64ClientArchitecture(): Boolean;
+begin
+  Result := RoleIncludesClient() and not IsArm64Machine();
+end;
+
+function Arm64ClientArchitecture(): Boolean;
+begin
+  Result := RoleIncludesClient() and IsArm64Machine();
+end;
+
 procedure InitializeWizard();
 begin
   RolePage := CreateInputOptionPage(wpSelectDir,
@@ -280,19 +290,20 @@ begin
   if not FileExists(MsiPath) then
   begin
     Log('SecondDesk: Sunshine host MSI not found: ' + MsiPath);
-    MsgBox('The Sunshine host installer payload was not found: ' + MsiPath + #13#10 +
-      'Install the Host component with a complete SecondDesk installer, or install Sunshine manually.',
-      mbError, MB_OK);
-    Exit;
+    RaiseException('The Sunshine host installer payload was not found: ' + MsiPath);
   end;
   LogDir := ExpandConstant('{commonappdata}\SecondDesk\logs');
   ForceDirectories(LogDir);
   LogFile := LogDir + '\sunshine-msi-install.log';
   Params := '/i "' + MsiPath + '" /qn /norestart /l*v "' + LogFile + '"';
   Log('SecondDesk: installing isolated Sunshine LocalSystem service via ' + MsiPath);
-  if (not Exec(ExpandConstant('{sys}\msiexec.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
-    MsgBox('The Sunshine host installer returned code ' + IntToStr(ResultCode) + '.' + #13#10 +
-      'See log: ' + LogFile, mbError, MB_OK);
+  if not Exec(ExpandConstant('{sys}\msiexec.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    RaiseException('Could not start the Sunshine host installer.');
+  if ResultCode <> 0 then
+  begin
+    Log('SecondDesk: Sunshine host installer failed with code ' + IntToStr(ResultCode));
+    RaiseException('The Sunshine host installer returned code ' + IntToStr(ResultCode) + '. See log: ' + LogFile);
+  end;
 end;
 
 function RoleAllowsDriver(const DriverId: String; const Role: String): Boolean;
@@ -403,7 +414,7 @@ end;
 
 procedure UninstallSunshineHost();
 var
-  MsiPath, Params: String;
+  MsiPath, Params, LogDir, LogFile: String;
   ResultCode: Integer;
 begin
   if not RoleIncludesHost() then
@@ -413,10 +424,16 @@ begin
   else
     MsiPath := ExpandConstant('{app}\host\sunshine\Sunshine-Windows-AMD64-installer.msi');
   if not FileExists(MsiPath) then
-    Exit;
-  Params := '/x "' + MsiPath + '" /qn /norestart';
+    RaiseException('Cannot uninstall Sunshine because its MSI is missing: ' + MsiPath);
+  LogDir := ExpandConstant('{commonappdata}\SecondDesk\logs');
+  ForceDirectories(LogDir);
+  LogFile := LogDir + '\sunshine-msi-uninstall.log';
+  Params := '/x "' + MsiPath + '" /qn /norestart /l*v "' + LogFile + '"';
   Log('SecondDesk: removing bundled Sunshine host MSI: ' + MsiPath);
-  Exec(ExpandConstant('{sys}\msiexec.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if not Exec(ExpandConstant('{sys}\msiexec.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    RaiseException('Could not start the Sunshine host uninstaller.');
+  if ResultCode <> 0 then
+    RaiseException('The Sunshine host uninstaller returned code ' + IntToStr(ResultCode) + '. See log: ' + LogFile);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

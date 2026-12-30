@@ -32,7 +32,6 @@ inline constexpr int kIdConnectBrowse = 220;
 inline constexpr int kIdConnectLaunch = 221;
 inline constexpr int kIdConnectPair = 222;
 inline constexpr int kIdConnectQuickStream = 223;
-inline constexpr int kIdConnectWriteConfig = 224;
 
 inline constexpr int kIdHostStart = 300;
 inline constexpr int kIdHostStop = 301;
@@ -55,7 +54,6 @@ inline constexpr int kIdChordEdit = 460;
 inline constexpr int kIdChordApply = 461;
 inline constexpr int kIdChordClear = 462;
 inline constexpr int kIdChordResetPreset = 463;
-inline constexpr int kIdWriteHotkeyIni = 464;
 
 inline constexpr int kIdBridgeLaunchBase = 500;
 
@@ -97,8 +95,6 @@ struct AppContext {
     void notifyStatusChanged() const;
     void refreshHostStatus();
     std::wstring moonlightExecutable() const;
-    std::wstring moonlightConfigPath() const;
-    std::wstring bridgeToken() const;
 };
 
 enum class ButtonKind {
@@ -126,10 +122,7 @@ void setEditText(HWND edit, const std::wstring& text);
 bool parseLongText(const std::wstring& text, long& out);
 std::wstring trimWideText(const std::wstring& text);
 
-std::wstring pickFolderDialog(HWND owner, const wchar_t* title);
 std::wstring pickFileDialog(HWND owner, const wchar_t* title, const wchar_t* filter);
-bool promptTextDialog(HWND owner, const std::wstring& title, const std::wstring& prompt,
-                      const std::wstring& initial, std::wstring& out);
 void showInfoMessage(HWND owner, const std::wstring& text, const std::wstring& title = L"SecondDesk");
 void showErrorMessage(HWND owner, const std::wstring& text, const std::wstring& title = L"SecondDesk");
 std::wstring installRoleDisplayName(core::InstallRole role);

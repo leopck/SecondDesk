@@ -37,8 +37,8 @@ private:
     struct Layout {
         RECT heading;
         RECT subtitle;
-        RECT cards[6];
-        RECT buttons[6];
+        RECT cards[5];
+        RECT buttons[5];
     };
 
     Layout computeLayout(const RECT& client) const;
@@ -64,7 +64,7 @@ BridgesView::Layout BridgesView::computeLayout(const RECT& client) const {
     const int cardWidth = std::max(1, (clientWidth - pad * 2 - gap) / 2);
     const int available = std::max(1, clientHeight - top - pad);
     const int cardHeight = std::max(S(140), (available - gap * 2) / 3);
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 5; ++i) {
         const int col = i % 2;
         const int row = i / 2;
         const int x = pad + col * (cardWidth + gap);
@@ -78,7 +78,7 @@ BridgesView::Layout BridgesView::computeLayout(const RECT& client) const {
 
 void BridgesView::onCreate() {
     const auto& plugins = app_.state.registry.plugins();
-    const std::size_t count = std::min<std::size_t>(6, plugins.size());
+    const std::size_t count = std::min<std::size_t>(5, plugins.size());
     for (std::size_t i = 0; i < count; ++i) {
         HWND button = createCustomButton(hwnd_, kIdBridgeLaunchBase + static_cast<int>(i), L"Launch",
                                          ButtonKind::Secondary, false, theme::kPanel);
@@ -90,9 +90,13 @@ void BridgesView::onCreate() {
 void BridgesView::refreshButtons() {
     const auto& plugins = app_.state.registry.plugins();
     for (std::size_t i = 0; i < launchButtons_.size() && i < plugins.size(); ++i) {
-        const bool available = toolAvailable(app_, plugins[i]);
+        const bool available = plugins[i].launchable && toolAvailable(app_, plugins[i]);
         EnableWindow(launchButtons_[i], available ? TRUE : FALSE);
-        setButtonText(launchButtons_[i], available ? L"Launch" : L"Not installed");
+        if (!plugins[i].launchable) {
+            setButtonText(launchButtons_[i], L"Not available yet");
+        } else {
+            setButtonText(launchButtons_[i], available ? L"Launch" : L"Not installed");
+        }
     }
 }
 
@@ -100,7 +104,7 @@ void BridgesView::onLayout(const RECT& client) {
     const Layout layout = computeLayout(client);
     const auto& plugins = app_.state.registry.plugins();
     const std::size_t count = std::min<std::size_t>({launchButtons_.size(), plugins.size(),
-                                                     static_cast<std::size_t>(6)});
+                                                     static_cast<std::size_t>(5)});
     for (std::size_t i = 0; i < count; ++i) {
         moveControl(launchButtons_[i], layout.buttons[i]);
     }
@@ -123,7 +127,7 @@ void BridgesView::onPaint(HDC dc, const RECT& client) {
     }
 
     const auto& plugins = app_.state.registry.plugins();
-    const std::size_t count = std::min<std::size_t>(6, plugins.size());
+    const std::size_t count = std::min<std::size_t>(5, plugins.size());
     for (std::size_t i = 0; i < count; ++i) {
         const core::PluginTool& tool = plugins[i];
         const RECT& card = layout.cards[i];
@@ -155,8 +159,11 @@ void BridgesView::onPaint(HDC dc, const RECT& client) {
                      theme::kWarning, app_.fonts.get(FontRole::Small),
                      DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
 
-        const bool available = toolAvailable(app_, tool);
-        drawTextLine(dc, available ? L"Available in tools folder" : L"Not installed in tools folder",
+        const bool available = tool.launchable && toolAvailable(app_, tool);
+        const std::wstring status = !tool.launchable ? L"Not available yet - bulk connection required"
+                                                     : available ? L"Available in tools folder"
+                                                                 : L"Not installed in tools folder";
+        drawTextLine(dc, status,
                      RECT{left, bottom - scale(30, dpi), right - scale(110, dpi), bottom - scale(8, dpi)},
                      available ? theme::kSuccess : theme::kWarning, app_.fonts.get(FontRole::Small),
                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -184,160 +191,20 @@ bool BridgesView::launchTool(const core::PluginTool& tool, const std::vector<std
 
 void BridgesView::launchBridge(std::size_t index) {
     const auto& plugins = app_.state.registry.plugins();
-    if (index >= plugins.size() || index >= 6) {
+    if (index >= plugins.size() || index >= 5) {
         return;
     }
     const core::PluginTool& tool = plugins[index];
+    if (!tool.launchable) {
+        note_ = L"Not available yet. This feature needs the bulk connection.";
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
     if (!toolAvailable(app_, tool)) {
         showErrorMessage(hwnd_, L"Executable not found in the tools folder:\n" +
                                     toolExecutablePath(app_, tool));
         return;
     }
-    if (tool.id == "webdav-bridge") {
-        const std::wstring token = app_.bridgeToken();
-        if (token.empty()) {
-            showErrorMessage(hwnd_, L"Could not generate a random loopback authentication token.");
-            return;
-        }
-        const std::wstring folder = pickFolderDialog(hwnd_, L"Select the folder to expose over loopback WebDAV");
-        if (folder.empty()) {
-            return;
-        }
-        if (!launchTool(tool, {L"--root", folder, L"--port", L"8090", L"--token", token, L"--user", L"seconddesk",
-                               L"--password", token})) {
-            return;
-        }
-        showInfoMessage(hwnd_,
-                        L"Loopback WebDAV bridge started.\n\nURL: http://127.0.0.1:8090/\nUser: seconddesk\n"
-                        L"Token / password: " + token +
-                            L"\n\nMount it with the built-in Windows WebClient redirector:\n"
-                            L"  net use Z: http://127.0.0.1:8090/ /user:seconddesk " + token +
-                            L"\n\nHTTP WebClient may require BasicAuthLevel=2 under "
-                            L"HKLM\\SYSTEM\\CurrentControlSet\\Services\\WebClient\\Parameters.\n\n"
-                            L"Close the helper console to stop sharing. User-mode WebDAV is not a kernel "
-                            L"filesystem and does not use SMB port 445.");
-        note_ = L"WebDAV bridge started on port 8090 for " + folder;
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        return;
-    }
-
-    if (tool.id == "print-relay") {
-        const std::wstring token = app_.bridgeToken();
-        if (token.empty()) {
-            showErrorMessage(hwnd_, L"Could not generate a random print relay token.");
-            return;
-        }
-        const int mode = MessageBoxW(hwnd_,
-                                     L"Run the PDF print relay as:\n\n"
-                                     L"Yes = Host (watch a spool folder and send to a client)\n"
-                                     L"No = Client (receive PDFs and print locally)",
-                                     L"SecondDesk Print Relay", MB_YESNOCANCEL | MB_ICONQUESTION);
-        if (mode == IDCANCEL || mode == 0) {
-            return;
-        }
-        if (mode == IDYES) {
-            const std::wstring folder = pickFolderDialog(hwnd_, L"Select the host PDF spool folder");
-            if (folder.empty()) {
-                return;
-            }
-            std::wstring endpoint = L"127.0.0.1:9100";
-            if (!promptTextDialog(hwnd_, L"SecondDesk Print Relay",
-                                  L"Client receiver address (host:port)", L"127.0.0.1:9100", endpoint)) {
-                return;
-            }
-            if (endpoint.find(L':') == std::wstring::npos) {
-                showErrorMessage(hwnd_, L"Enter the client receiver as host:port, for example 192.168.1.20:9100.");
-                return;
-            }
-            if (!launchTool(tool, {L"--host", L"--spool-dir", folder, L"--connect", endpoint, L"--token", token})) {
-                return;
-            }
-            showInfoMessage(hwnd_, L"Print relay host watcher started.\n\nSpool folder: " + folder +
-                                       L"\nClient endpoint: " + endpoint + L"\nToken: " + token +
-                                       L"\n\nStart the client receiver with the same token:\n"
-                                       L"  SecondDeskPrintRelay.exe --client --bind 0.0.0.0:9100 --token " +
-                                       token + L" --print");
-            note_ = L"Print relay host watching " + folder + L" -> " + endpoint;
-        } else {
-            std::wstring bindAddress = L"127.0.0.1:9100";
-            if (!promptTextDialog(hwnd_, L"SecondDesk Print Relay",
-                                  L"Client bind address (address:port; use 0.0.0.0:9100 for LAN clients)",
-                                  L"127.0.0.1:9100", bindAddress)) {
-                return;
-            }
-            if (bindAddress.find(L':') == std::wstring::npos) {
-                showErrorMessage(hwnd_, L"Enter a bind address as address:port, for example 0.0.0.0:9100.");
-                return;
-            }
-            if (!launchTool(tool, {L"--client", L"--bind", bindAddress, L"--token", token, L"--print"})) {
-                return;
-            }
-            showInfoMessage(hwnd_, L"Print relay client receiver started on " + bindAddress + L".\n\nToken: " +
-                                       token +
-                                       L"\n\nReceived PDFs are sent to the Windows print handler for the default "
-                                       L"printer.");
-            note_ = L"Print relay client listening on " + bindAddress;
-        }
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        return;
-    }
-
-    if (tool.id == "mic-bridge") {
-        const int mode = MessageBoxW(hwnd_,
-                                     L"Run the microphone bridge as:\n\n"
-                                     L"Yes = Client (capture this PC's microphone and send)\n"
-                                     L"No = Host (receive and render to a WASAPI output device)",
-                                     L"SecondDesk Microphone Bridge", MB_YESNOCANCEL | MB_ICONQUESTION);
-        if (mode == IDCANCEL || mode == 0) {
-            return;
-        }
-        if (mode == IDYES) {
-            std::wstring endpoint = L"127.0.0.1:9200";
-            if (!promptTextDialog(hwnd_, L"SecondDesk Microphone Bridge",
-                                  L"Host address (host:port)", L"127.0.0.1:9200", endpoint)) {
-                return;
-            }
-            if (endpoint.find(L':') == std::wstring::npos) {
-                showErrorMessage(hwnd_, L"Enter the host endpoint as host:port, for example 192.168.1.20:9200.");
-                return;
-            }
-            if (!launchTool(tool, {L"--client", L"--connect", endpoint})) {
-                return;
-            }
-            showInfoMessage(hwnd_,
-                            L"Microphone bridge client started toward " + endpoint +
-                                L" using UDP.\n\n"
-                                L"Run the host side on the remote PC. The host renders 48 kHz 16-bit PCM to a "
-                                L"WASAPI output endpoint; use a virtual audio cable if applications must see it as "
-                                L"a microphone. Pass --transport tcp or --mute on the command line for those "
-                                L"options.");
-            note_ = L"Microphone bridge client -> " + endpoint;
-        } else {
-            std::wstring bindAddress = L"127.0.0.1:9200";
-            if (!promptTextDialog(hwnd_, L"SecondDesk Microphone Bridge",
-                                  L"Host bind address (address:port; use 0.0.0.0:9200 for LAN clients)",
-                                  L"127.0.0.1:9200", bindAddress)) {
-                return;
-            }
-            if (bindAddress.find(L':') == std::wstring::npos) {
-                showErrorMessage(hwnd_, L"Enter a bind address as address:port, for example 0.0.0.0:9200.");
-                return;
-            }
-            if (!launchTool(tool, {L"--host", L"--bind", bindAddress})) {
-                return;
-            }
-            showInfoMessage(hwnd_,
-                            L"Microphone bridge host started on " + bindAddress +
-                                L" using UDP.\n\n"
-                                L"48 kHz 16-bit PCM is rendered to the default WASAPI output endpoint. Use a "
-                                L"virtual audio cable to expose it to applications as a microphone. Pass "
-                                L"--transport tcp on the command line to use TCP.");
-            note_ = L"Microphone bridge host listening on " + bindAddress;
-        }
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        return;
-    }
-
     if (tool.id == "driver-manager") {
         std::vector<std::string> raw;
         std::string error;
@@ -373,33 +240,6 @@ void BridgesView::launchBridge(std::size_t index) {
         return;
     }
 
-    if (tool.id == "remoteapp") {
-        std::wstring titleSelector;
-        if (!promptTextDialog(hwnd_, L"SecondDesk RemoteApp Tracker",
-                              L"Window title substring (leave empty for the foreground window; CLI also accepts "
-                              L"--pid PID or --window HANDLE)",
-                              L"", titleSelector)) {
-            return;
-        }
-        std::vector<std::wstring> arguments;
-        if (!trimWideText(titleSelector).empty()) {
-            arguments.push_back(L"--title");
-            arguments.push_back(trimWideText(titleSelector));
-        }
-        if (!launchTool(tool, arguments)) {
-            return;
-        }
-        showInfoMessage(hwnd_,
-                        L"Experimental RemoteApp window tracker started.\n\n"
-                        L"It tracks one root window plus owned popups and emits JSON geometry updates for "
-                        L"window-scoped streaming.\n\n"
-                        L"Limit: experimental geometry tracking only; no RDP RAIL shell integration or process "
-                        L"isolation.");
-        note_ = L"RemoteApp window tracker started";
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        return;
-    }
-
     if (!launchTool(tool, {})) {
         return;
     }
@@ -408,7 +248,7 @@ void BridgesView::launchBridge(std::size_t index) {
 bool BridgesView::onCommand(int id, int notifyCode, HWND control) {
     (void)notifyCode;
     (void)control;
-    if (id >= kIdBridgeLaunchBase && id < kIdBridgeLaunchBase + 6) {
+    if (id >= kIdBridgeLaunchBase && id < kIdBridgeLaunchBase + 5) {
         launchBridge(static_cast<std::size_t>(id - kIdBridgeLaunchBase));
         return true;
     }
@@ -551,9 +391,9 @@ void DriversView::onPaint(HDC dc, const RECT& client) {
     drawTextLine(dc, L"Driver Add-Ons", layout.heading, theme::kText, app_.fonts.get(FontRole::Heading),
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     drawTextLine(dc,
-                 L"Optional Phase 3 signed third-party driver add-ons. SecondDesk verifies SHA-256 digests, "
-                 L"enforces role direction, and runs official installers only as separate works (GPLv3 mere "
-                 L"aggregate). It does not bundle, link, or relicense third-party drivers.",
+                 L"These entries only launch official installers that you download yourself. SecondDesk does "
+                 L"not download or bundle USB, virtual display, or filesystem drivers. It verifies SHA-256 "
+                 L"and Authenticode before running an installer as a separate work.",
                  layout.subtitle, theme::kTextMuted, app_.fonts.get(FontRole::Small),
                  DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
 
@@ -604,9 +444,9 @@ void DriversView::onPaint(HDC dc, const RECT& client) {
                         theme::kWarning, app_.fonts.get(FontRole::Small));
     }
     const std::wstring note =
-        L"Select one add-on for its license/source notice, or open the catalog. DriverManager runs unprivileged "
-        L"for notices; it verifies SHA-256 plus Authenticode and requests UAC only when running a separately "
-        L"downloaded official installer (--install-file PATH --sha256 HEX).";
+        L"Select one add-on for its license/source notice, or open the catalog. To install, download the "
+        L"official installer yourself. DriverManager only launches that file after SHA-256 and Authenticode "
+        L"checks (--install-file PATH --sha256 HEX), and requests UAC only for the installer.";
     drawWrappedText(dc, note, layout.note.left, layout.note.top, layout.note.right - layout.note.left,
                     theme::kTextDim, app_.fonts.get(FontRole::Small));
 }

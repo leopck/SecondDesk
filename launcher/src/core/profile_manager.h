@@ -125,12 +125,6 @@ public:
         std::string_view host,
         std::string_view appName = "Desktop");
 
-    // Complete QSettings-style portable INI containing [streamsettings] and
-    // optional extra lines (for example hotkey keys) merged into that section.
-    static std::string toMoonlightIni(
-        const StreamProfile& profile,
-        const std::vector<std::pair<std::string, std::string>>& extraStreamSettings = {});
-
 private:
     explicit ProfileManager(bool withDefaults);
     StreamProfile* findMutable(std::string_view id);

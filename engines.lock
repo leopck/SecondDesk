@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "assets": [
+    {
+      "id": "moonlight-x64",
+      "repository": "leopck/moonlight-qt",
+      "release": "productivity-v0.1.0-rc6",
+      "asset": "MoonlightPortable-x64-6.2.0-productivity.6.zip",
+      "sha256": "00c85e30888d0a304a19c8a9b8ed0131c5b2b370ca414ab38042d4a8e8efe5fd",
+      "kind": "moonlight",
+      "destination": "moonlight/x64"
+    },
+    {
+      "id": "moonlight-arm64",
+      "repository": "leopck/moonlight-qt",
+      "release": "productivity-v0.1.0-rc6",
+      "asset": "MoonlightPortable-arm64-6.2.0-productivity.6.zip",
+      "sha256": "8bb380f9656a6fda10721b87ea98dbf849d9457d38ba57b6dbcc69db5544c170",
+      "kind": "moonlight",
+      "destination": "moonlight/arm64"
+    },
+    {
+      "id": "sunshine-amd64",
+      "repository": "leopck/Sunshine",
+      "release": "productivity-v0.1.0-rc6",
+      "asset": "Sunshine-Windows-AMD64-installer.msi",
+      "sha256": "1978b426ecee31cf3adfd5117a032a13b4acdeecd240dc1397deb88d618f27f1",
+      "kind": "file",
+      "destination": "sunshine/Sunshine-Windows-AMD64-installer.msi"
+    },
+    {
+      "id": "sunshine-arm64",
+      "repository": "leopck/Sunshine",
+      "release": "productivity-v0.1.0-rc6",
+      "asset": "Sunshine-Windows-ARM64-installer.msi",
+      "sha256": "80ff5e0580f862033c6ec4f0fc89b6f849ece07dd4209791d80200a65ddf15ab",
+      "kind": "file",
+      "destination": "sunshine/Sunshine-Windows-ARM64-installer.msi"
+    }
+  ]
+}

@@ -19,9 +19,14 @@ The unified installer offers three roles:
 
 | Role | What installs |
 |---|---|
-| **Workstation (Client + Host)** | Moonlight client, Sunshine host service, launcher, Phase 2-4 tools |
-| **Client Only** | Moonlight client, launcher, Phase 2-4 tools |
-| **Host Only** | Sunshine host service, launcher, Phase 2-4 tools |
+| **Workstation (Client + Host)** | Moonlight client for this machine's architecture, Sunshine host service, launcher, helper tools |
+| **Client Only** | Moonlight client for this machine's architecture, launcher, helper tools |
+| **Host Only** | Sunshine host service, launcher, helper tools |
+
+The installer always contains both engine architectures. It installs the
+matching Moonlight files. It uses normal per-user Moonlight settings, not
+portable settings under Program Files. Drive, print, and microphone tools are
+present as low-level helpers, but their launcher actions are not available yet.
 
 The Sunshine host always runs isolated as the `LocalSystem` Windows service
 `SunshineService`. The launcher and the Moonlight client stay in the
@@ -45,25 +50,27 @@ unprivileged user session. The launcher never runs as `SYSTEM` or
 is built as `asInvoker` (unprivileged) and has five views:
 
 - **Connect** - host address, active profile pills, Moonlight executable
-  lookup/browse, **Launch Moonlight**, **Pair with Host**, **Quick Stream
-  Desktop**, and **Write Moonlight Config**. Quick Stream maps the active
-  profile to Moonlight's `stream <host> <app>` CLI options.
+  lookup/browse, **Launch Moonlight**, **Pair with Host**, and **Quick Stream
+  Desktop**. Quick Stream maps the active profile to Moonlight's
+  `stream <host> <app>` CLI options. It passes the saved hotkeys with
+  `--hotkeys` for that stream only.
 - **Host Service** - shows `SunshineService` SCM state, local HTTPS
   reachability, and version/detail. Offers Start/Stop/Restart, Open Host Web
   UI, Open Config Folder, and Refresh. If Windows denies SCM control to the
   unprivileged user, the launcher asks for UAC consent for a narrow elevated
   helper (`--service-action start|stop|restart`) instead of elevating the GUI.
 - **Profiles & Hotkeys** - edits the built-in `Productivity 4:4:4` and
-  `Gaming Low-Latency` profiles, edits hotkey presets and custom chords,
-  detects duplicate chords, and writes Moonlight-compatible `[streamsettings]`
-  INI files.
-- **mstsc Bridges** - lists and launches the Phase 2-4 helper executables
-  installed under `tools/`, with availability status and honest limits.
-- **Driver Add-Ons** - lists the optional Phase 3 signed third-party drivers
-  filtered by the installed role. Launches `SecondDeskDriverManager.exe`
-  unprivileged in mere-aggregate mode for the catalog or a selected
-  license/source notice; DriverManager requests UAC only when executing an
-  official installer.
+  `Gaming Low-Latency` profiles, edits hotkey presets and custom chords, and
+  detects duplicate chords. The launcher keeps these settings in its own INI
+  file. It does not export a Moonlight configuration file.
+- **mstsc Bridges** - lists the helper executables installed under `tools/`.
+  Drive, print, and microphone actions say **Not available yet** until the
+  encrypted bulk connection supplies their tunnel. Driver Manager and Privacy
+  Curtain can still start.
+- **Driver Add-Ons** - lists the optional signed third-party drivers filtered
+  by role. These entries only launch official installers that you download
+  yourself. They do not download or bundle a driver. The launcher also shows
+  the catalog and license notices through `SecondDeskDriverManager.exe`.
 
 Launcher settings are stored in `%LOCALAPPDATA%\SecondDesk\launcher.ini`.
 
@@ -104,16 +111,15 @@ SecondDesk keeps that preset for compatibility and adds smaller presets:
 Chords use `Ctrl`, `Alt`, `Shift`, and `Win` modifiers plus a key name
 (`A`-`Z`, `0`-`9`, `F1`-`F24`, `Space`, `Tab`, `Enter`, `Esc`, arrows,
 `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Delete`, and common
-punctuation names). Modifier order is canonicalized. At least one modifier
-is required, and `Ctrl+Alt+Delete` is rejected because Windows reserves it.
-
-Hotkeys serialize in Moonlight's QSettings INI style under `[streamsettings]`
-as `hotkey_<action>=<chord>` (for example `hotkey_toggle_mouse_mode=Alt+M`).
-The launcher also accepts a compact `[hotkeys]` section with bare action
-names. Actions match Moonlight's `KeyCombo` set: `quit`, `ungrab_input`,
-`toggle_fullscreen`, `toggle_stats_overlay`, `toggle_mouse_mode`,
-`toggle_cursor_hide`, `toggle_minimize`, `paste_text`,
-`toggle_pointer_region_lock`, `quit_and_exit`, and `toggle_keyboard_grab`.
+punctuation names). Modifier order is canonicalized. `Ctrl+Alt+Delete` is
+rejected because Windows reserves it. Other keys need at least one modifier;
+`F1`-`F24` can stand alone. The launcher saves `hotkey_<action>` settings in
+its own INI file. It
+migrates the RC6 action names when it next saves that file. Quick Stream uses
+Moonlight's `--hotkeys` option with the 12 contract actions: `quit`, `ungrab`,
+`fullscreen`, `stats`, `mousemode`, `cursor`, `minimize`, `pastetext`,
+`regionlock`, `quitexit`, `keyboardgrab`, and `hud`. Empty chords disable an
+action. No Moonlight INI export is used.
 
 ## Features across Phases 1-4
 
@@ -143,34 +149,28 @@ names. Actions match Moonlight's `KeyCombo` set: `quit`, `ungrab_input`,
   motion stops, then idle (when `minimum_fps_target == 0`).
 - **Reliable hover-settle mouse**: unreliable hover moves are followed by one
   reliable settle move (~40 ms) so tooltips do not stop short.
-- **Formal verification**: Lean 4.37.1 proofs with zero `sorry` and
-  standard-axiom-only checks (see `formal/` and `DESIGN.md`).
-- **CI**: Lean 4 build/axiom gate, Linux C++17 unit tests, and Windows
-  launcher + plugins build/test + installer sanity check.
+- **Formal verification**: Lean 4.37.1 checks abstract protocol and state
+  models. These proofs do not verify the C++ code (see `formal/` and
+  `DESIGN.md`).
+- **CI**: Lean model checks, Linux unit tests, Windows builds, verified engine
+  staging, complete installer compilation, and silent install/uninstall tests
+  for all three roles. A negative build test proves that a missing engine file
+  fails compilation.
 
-### Phase 2 - User-mode `mstsc` parity tools
+### Phase 2 - Low-level helpers waiting for the bulk connection
 
-- **Drive redirection**: `SecondDeskWebDav.exe` serves a selected folder over
-  loopback WebDAV (`127.0.0.1`) with bearer-token or Basic auth. Mount it with
-  the built-in Windows WebClient redirector, for example
-  `net use Z: http://127.0.0.1:8090/ /user:seconddesk <token>`. HTTP WebClient
-  may require `BasicAuthLevel=2` under
-  `HKLM\SYSTEM\CurrentControlSet\Services\WebClient\Parameters`. No kernel
-  driver and no SMB port 445 conflict. Do not expose the listener to
-  untrusted networks.
-- **Print relay**: `SecondDeskPrintRelay.exe` transfers authenticated PDF
-  spool files from a host watch folder (`--connect <client>:9100`) to a client
-  receiver (`--bind <addr>:9100 --print`) that invokes the Windows print
-  handler for the default printer. `--output-dir DIR` saves PDFs instead of
-  printing.
-- **Microphone passthrough**: `SecondDeskMicBridge.exe` transports 48 kHz
-  16-bit PCM with monotonic sequence numbers, a bounded adaptive jitter
-  buffer, late/duplicate drop, silence concealment, and mute control. Use
-  `--client --connect HOST:PORT` and `--host --bind ADDR:PORT` with
-  `--transport udp|tcp` (default UDP) and optional `--mute`. Windows builds
-  use WASAPI capture on the client and WASAPI render on the host; use a
-  virtual audio cable if applications must see the host render endpoint as a
-  microphone.
+These features are **not available yet** in the launcher. The installed helpers
+are tested alone, but no product tunnel connects them across PCs yet. They do
+not provide drive, print, or microphone redirection on their own.
+
+- **Drive**: `SecondDeskWebDav.exe` can serve a folder on loopback. The launcher
+  does not start it because drive redirection needs the bulk connection.
+- **Print**: `SecondDeskPrintRelay.exe` can move PDF spool files between two
+  manually configured endpoints. The launcher does not start it because print
+  redirection needs the bulk connection.
+- **Microphone**: `SecondDeskMicBridge.exe` can move PCM audio between two
+  manually configured endpoints. The launcher does not start it because
+  microphone redirection needs the bulk connection.
 
 ### Phase 3 - Optional signed driver add-ons
 
@@ -179,10 +179,10 @@ drivers as separate works in GPLv3 mere-aggregate form:
 
 | Add-on | Allowed roles | Purpose |
 |---|---|---|
-| SudoVDA Virtual Display Driver | Host Only, Workstation | Signed IDD virtual display for exact remote modes |
-| `usbipd-win` | Client Only | USB/IP exporter (server) on the client PC |
-| `usbip-win2` | Host Only | USB/IP VHCI importer on the remote host PC |
-| WinFsp | Client Only, Workstation | Optional native drive-letter filesystem backend |
+| SudoVDA Virtual Display Driver | Host Only, Workstation | Only launches an official installer that you download yourself |
+| `usbipd-win` | Client Only | Only launches an official installer that you download yourself |
+| `usbip-win2` | Host Only | Only launches an official installer that you download yourself |
+| WinFsp | Client Only, Workstation | Only launches an official installer that you download yourself |
 
 The manager prints each add-on's license notice and upstream source URL,
 enforces the role matrix (`usbipd-win` only on Client Only, `usbip-win2` only
@@ -193,16 +193,16 @@ Running with no `--select` lists catalog metadata only; installation requires
 both `--install-file` and `--sha256`. Drivers are not bundled or linked into
 SecondDesk.
 
-### Phase 4 - Experimental approximations
+### Phase 4 - Optional privacy helper
 
 - **Privacy Curtain**: `SecondDeskCurtain.exe` blanks physical monitors with
   topmost curtain windows and monitor power-off while virtual displays remain
   capturable. A parent-PID watchdog and RAII teardown always restore monitors.
-- **Window-scoped RemoteApp tracker**: `SecondDeskRemoteApp.exe` tracks a
-  root window plus owned popups and emits JSON geometry updates for
-  experimental window-scoped streaming.
 
-### Helper CLI quick reference
+### Low-level helper CLI reference
+
+The first three commands are for manual helper testing only. They are not
+available as launcher redirection features.
 
 | Tool | Primary flags |
 |---|---|
@@ -211,7 +211,6 @@ SecondDesk.
 | `SecondDeskMicBridge.exe` | Client: `--client --connect HOST:PORT [--transport udp\|tcp] [--mute]`; Host: `--host --bind ADDR:PORT [--transport udp\|tcp]` |
 | `SecondDeskDriverManager.exe` | `--mere-aggregate --role workstation\|client\|host [--select ID] [--install-file PATH --sha256 HEX]` |
 | `SecondDeskCurtain.exe` | `--parent-pid PID` |
-| `SecondDeskRemoteApp.exe` | `[--pid PID \| --title SUBSTRING \| --window DECIMAL_HANDLE]` (foreground window by default) |
 
 ## Honest Windows OS and driver limits
 
@@ -219,18 +218,19 @@ SecondDesk.
 |---|---|---|
 | Multi-user concurrent RDS sessions | Blocked by Windows desktop EULA and kernel | Requires Windows Server RDS |
 | Locked-host independent session | Impossible with DXGI/WGC: `Win+L` switches to the Winlogon desktop | Unlocked-session virtual display + Privacy Curtain approximation |
-| Native RemoteApp shell integration (RAIL) | Not available outside RDS | Experimental window + owned-popup geometry tracker; no process isolation |
 | Native CredSSP / Kerberos SSO | RDP logon subsystem feature | Pairing hashes/certificates; no OS single sign-on |
-| USB over IP | Needs signed kernel/UMDF drivers | Optional `usbipd-win` (client) + `usbip-win2` (host) add-ons |
-| Virtual displays | Needs a signed IDD driver | Optional SudoVDA add-on |
-| Native drive letter (`\\tsclient\C`) | Kernel filesystem driver or built-in redirector | Loopback WebDAV (Phase 2) or optional WinFsp add-on |
+| USB over IP | Needs signed kernel/UMDF drivers | Only runs an official USB installer that you download yourself; no driver is bundled |
+| Virtual displays | Needs a signed IDD driver | Only runs an official SudoVDA installer that you download yourself; no driver is bundled |
+| Native drive letter (`\\tsclient\C`) | Needs a tunnel plus a filesystem driver or redirector | Not available yet; the bulk connection is required |
 | Smart card / YubiKey / WebAuthn | Needs signed PC/SC filter or virtual reader | Not implemented natively |
-| Printer redirection | No kernel PDF printer bundled | User-mode PDF print relay; host must produce PDF spool files |
+| Printer redirection | Needs a tunnel and PDF spool files | Not available yet; the bulk connection is required |
 
-SecondDesk's CI verifies compilation, Linux unit tests, Windows unit tests,
-native Win32 clipboard fixtures (in the fork repos), and the Lean 4 proofs.
-It does not replace live two-PC hardware validation of latency, sustained
-AIMD behavior under real Wi-Fi/WAN loss, GPU/D3D11 multi-monitor composition,
+SecondDesk's CI checks compilation, Linux and Windows unit tests, verified
+engine payloads, and the silent installer lifecycle. The Lean proofs cover
+abstract models, not the C++ implementation. Native Win32 clipboard fixtures
+live in the fork repos. CI does not replace live two-PC hardware validation
+of latency, sustained AIMD behavior under real Wi-Fi/WAN loss, GPU/D3D11
+multi-monitor composition,
 or clipboard application coverage on your specific machines.
 
 ## Build and test
@@ -279,11 +279,15 @@ over the byte-identical clipboard core (`clipboard.h`, `clipboard.cpp`,
 
 ### Unified installer
 
-See `installer/README.md`. Release payloads go under `dist/windows/`, then:
+See `installer/README.md`. Download and verify the pinned engines, then build:
 
 ```bat
+python scripts\stage_engines.py --dest dist\windows
 iscc installer\SecondDesk.iss
 ```
+
+The lock covers the Moonlight x64/ARM64 portable archives and Sunshine
+AMD64/ARM64 MSIs. A missing required file fails `iscc`.
 
 ## Repository layout
 
@@ -291,7 +295,10 @@ iscc installer\SecondDesk.iss
 SecondDesk/
 ├── LICENSE, NOTICE, CREDITS.md       GPLv3, attribution, credits
 ├── README.md, DESIGN.md              usage and architecture
-├── scripts/rebase-upstream.sh        upstream fetch / rebase / cmp helper
+├── engines.lock                       pinned engine assets and SHA-256
+├── scripts/stage_engines.py           verified engine download/staging
+├── scripts/test-windows-install.ps1   silent install role/lifecycle tests
+├── scripts/rebase-upstream.sh         upstream fetch / rebase / cmp helper
 ├── launcher/                         C++17 core + native Win32 dark UI
 ├── installer/                        Inno Setup unified installer
 ├── plugins/                          Phase 2-4 user-mode tools

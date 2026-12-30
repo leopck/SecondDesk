@@ -2,9 +2,6 @@
 #include "win32/win32_ui_internal.h"
 
 #include <commdlg.h>
-#include <objbase.h>
-#include <shellapi.h>
-#include <shlobj.h>
 #include <uxtheme.h>
 
 #include <algorithm>
@@ -18,10 +15,6 @@ namespace {
 constexpr wchar_t kMainClassName[] = L"SecondDeskMainWindow";
 constexpr wchar_t kViewClassName[] = L"SecondDeskView";
 constexpr wchar_t kButtonClassName[] = L"SecondDeskButton";
-constexpr wchar_t kPromptClassName[] = L"SecondDeskPromptWindow";
-constexpr int kPromptEditId = 701;
-constexpr int kPromptOkId = 702;
-constexpr int kPromptCancelId = 703;
 
 struct ButtonState {
     ButtonKind kind = ButtonKind::Secondary;
@@ -326,151 +319,6 @@ LRESULT CALLBACK viewWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-struct PromptState {
-    HWND hwnd = nullptr;
-    HWND owner = nullptr;
-    HWND edit = nullptr;
-    HWND ok = nullptr;
-    HWND cancel = nullptr;
-    HFONT font = nullptr;
-    WNDPROC oldEditProc = nullptr;
-    std::wstring prompt;
-    std::wstring text;
-    bool accepted = false;
-    bool done = false;
-    UINT dpi = 96;
-};
-
-void layoutPrompt(PromptState& state) {
-    if (state.hwnd == nullptr) {
-        return;
-    }
-    RECT client{};
-    GetClientRect(state.hwnd, &client);
-    const UINT dpi = state.dpi;
-    const int margin = scale(18, dpi);
-    const int buttonHeight = scale(30, dpi);
-    const int buttonWidth = scale(92, dpi);
-    const int editTop = margin + scale(48, dpi);
-    const int editHeight = scale(30, dpi);
-    if (state.edit != nullptr) {
-        MoveWindow(state.edit, margin, editTop, std::max(1, static_cast<int>(client.right) - margin * 2), editHeight,
-                   TRUE);
-    }
-    const int buttonTop = std::max(editTop + editHeight + scale(14, dpi),
-                                   static_cast<int>(client.bottom) - margin - buttonHeight);
-    if (state.ok != nullptr) {
-        MoveWindow(state.ok, std::max(margin, static_cast<int>(client.right) - margin - buttonWidth), buttonTop,
-                   buttonWidth, buttonHeight, TRUE);
-    }
-    if (state.cancel != nullptr) {
-        MoveWindow(state.cancel,
-                   std::max(margin, static_cast<int>(client.right) - margin - buttonWidth * 2 - scale(8, dpi)),
-                   buttonTop, buttonWidth, buttonHeight, TRUE);
-    }
-}
-
-LRESULT CALLBACK promptEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    const HWND parent = GetParent(hwnd);
-    auto* state = reinterpret_cast<PromptState*>(GetWindowLongPtrW(parent, GWLP_USERDATA));
-    if (state != nullptr) {
-        if (msg == WM_KEYDOWN && wp == VK_RETURN) {
-            PostMessageW(parent, WM_COMMAND, MAKEWPARAM(kPromptOkId, BN_CLICKED), 0);
-            return 0;
-        }
-        if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
-            PostMessageW(parent, WM_COMMAND, MAKEWPARAM(kPromptCancelId, BN_CLICKED), 0);
-            return 0;
-        }
-        if (msg == WM_CHAR && (wp == L'\r' || wp == L'\n' || wp == 27)) {
-            return 0;
-        }
-        if (state->oldEditProc != nullptr) {
-            return CallWindowProcW(state->oldEditProc, hwnd, msg, wp, lp);
-        }
-    }
-    return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-LRESULT CALLBACK promptWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_NCCREATE) {
-        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lp);
-        auto* state = static_cast<PromptState*>(create->lpCreateParams);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
-        state->hwnd = hwnd;
-        return TRUE;
-    }
-    auto* state = reinterpret_cast<PromptState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    if (state == nullptr) {
-        return DefWindowProcW(hwnd, msg, wp, lp);
-    }
-    switch (msg) {
-        case WM_CREATE:
-            state->edit = createEdit(hwnd, kPromptEditId, state->font, state->text);
-            if (state->edit != nullptr) {
-                state->oldEditProc = reinterpret_cast<WNDPROC>(
-                    SetWindowLongPtrW(state->edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(promptEditProc)));
-            }
-            state->ok = createCustomButton(hwnd, kPromptOkId, L"OK", ButtonKind::Primary, false, theme::kBackground);
-            state->cancel =
-                createCustomButton(hwnd, kPromptCancelId, L"Cancel", ButtonKind::Secondary, false, theme::kBackground);
-            layoutPrompt(*state);
-            return 0;
-        case WM_SIZE:
-            layoutPrompt(*state);
-            InvalidateRect(hwnd, nullptr, FALSE);
-            return 0;
-        case WM_ERASEBKGND:
-            return 1;
-        case WM_PAINT: {
-            PAINTSTRUCT ps{};
-            HDC dc = BeginPaint(hwnd, &ps);
-            RECT client{};
-            GetClientRect(hwnd, &client);
-            FillRect(dc, &client, brush(theme::kBackground));
-            const int margin = scale(18, state->dpi);
-            RECT promptRect{margin, margin, std::max(margin + 1, static_cast<int>(client.right) - margin),
-                            margin + scale(44, state->dpi)};
-            drawTextLine(dc, state->prompt, promptRect, theme::kText, state->font,
-                         DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
-            EndPaint(hwnd, &ps);
-            return 0;
-        }
-        case WM_CTLCOLOREDIT:
-        case WM_CTLCOLORSTATIC: {
-            HDC dc = reinterpret_cast<HDC>(wp);
-            SetTextColor(dc, theme::kText);
-            SetBkColor(dc, theme::kInput);
-            return reinterpret_cast<LRESULT>(brush(theme::kInput));
-        }
-        case WM_COMMAND:
-            if (LOWORD(wp) == kPromptOkId) {
-                state->text = getEditText(state->edit);
-                state->accepted = true;
-                state->done = true;
-                DestroyWindow(hwnd);
-                return 0;
-            }
-            if (LOWORD(wp) == kPromptCancelId) {
-                state->accepted = false;
-                state->done = true;
-                DestroyWindow(hwnd);
-                return 0;
-            }
-            return 0;
-        case WM_CLOSE:
-            state->accepted = false;
-            state->done = true;
-            DestroyWindow(hwnd);
-            return 0;
-        case WM_NCDESTROY:
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            return DefWindowProcW(hwnd, msg, wp, lp);
-        default:
-            return DefWindowProcW(hwnd, msg, wp, lp);
-    }
-}
-
 void registerWindowClasses(HINSTANCE instance) {
     WNDCLASSEXW buttonClass{};
     buttonClass.cbSize = sizeof(buttonClass);
@@ -490,14 +338,6 @@ void registerWindowClasses(HINSTANCE instance) {
     viewClass.lpszClassName = kViewClassName;
     RegisterClassExW(&viewClass);
 
-    WNDCLASSEXW promptClass{};
-    promptClass.cbSize = sizeof(promptClass);
-    promptClass.style = CS_HREDRAW | CS_VREDRAW;
-    promptClass.lpfnWndProc = promptWindowProc;
-    promptClass.hInstance = instance;
-    promptClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    promptClass.lpszClassName = kPromptClassName;
-    RegisterClassExW(&promptClass);
 }
 
 }  // namespace
@@ -560,14 +400,6 @@ std::wstring AppContext::moonlightExecutable() const {
         return std::wstring(buffer, length);
     }
     return {};
-}
-
-std::wstring AppContext::moonlightConfigPath() const {
-    return joinPath(state.configDir, L"moonlight-streamsettings.ini");
-}
-
-std::wstring AppContext::bridgeToken() const {
-    return generateRandomToken(16);
 }
 
 void moveControl(HWND control, const RECT& rect) {
@@ -695,21 +527,6 @@ bool parseLongText(const std::wstring& text, long& out) {
     return true;
 }
 
-std::wstring pickFolderDialog(HWND owner, const wchar_t* title) {
-    BROWSEINFOW info{};
-    info.hwndOwner = owner;
-    info.lpszTitle = title;
-    info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-    PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&info);
-    if (item == nullptr) {
-        return {};
-    }
-    wchar_t path[MAX_PATH] = {};
-    const bool ok = SHGetPathFromIDListW(item, path) != FALSE;
-    CoTaskMemFree(item);
-    return ok ? std::wstring(path) : std::wstring();
-}
-
 std::wstring pickFileDialog(HWND owner, const wchar_t* title, const wchar_t* filter) {
     wchar_t buffer[MAX_PATH * 2] = {};
     OPENFILENAMEW info{};
@@ -724,69 +541,6 @@ std::wstring pickFileDialog(HWND owner, const wchar_t* title, const wchar_t* fil
         return {};
     }
     return std::wstring(buffer);
-}
-
-bool promptTextDialog(HWND owner, const std::wstring& title, const std::wstring& prompt,
-                      const std::wstring& initial, std::wstring& out) {
-    out.clear();
-    PromptState state;
-    state.owner = owner;
-    state.prompt = prompt;
-    state.text = initial;
-    state.dpi = owner != nullptr ? windowDpi(owner) : 96;
-    state.font = CreateFontW(-scale(15, state.dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-    const DWORD exStyle = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
-    RECT adjusted{0, 0, scale(480, state.dpi), scale(205, state.dpi)};
-    AdjustWindowRectEx(&adjusted, style, FALSE, exStyle);
-    const int width = adjusted.right - adjusted.left;
-    const int height = adjusted.bottom - adjusted.top;
-    int x = CW_USEDEFAULT;
-    int y = CW_USEDEFAULT;
-    if (owner != nullptr) {
-        RECT ownerRect{};
-        GetWindowRect(owner, &ownerRect);
-        x = ownerRect.left + ((ownerRect.right - ownerRect.left) - width) / 2;
-        y = ownerRect.top + ((ownerRect.bottom - ownerRect.top) - height) / 2;
-    }
-    HWND hwnd = CreateWindowExW(exStyle, kPromptClassName, title.c_str(), style, x, y, width, height, owner, nullptr,
-                                GetModuleHandleW(nullptr), &state);
-    if (hwnd == nullptr) {
-        if (state.font != nullptr) {
-            DeleteObject(state.font);
-        }
-        return false;
-    }
-    enableWindowDarkMode(hwnd);
-    if (owner != nullptr) {
-        EnableWindow(owner, FALSE);
-    }
-    ShowWindow(hwnd, SW_SHOW);
-    UpdateWindow(hwnd);
-    if (state.edit != nullptr) {
-        SetFocus(state.edit);
-        SendMessageW(state.edit, EM_SETSEL, 0, -1);
-    }
-    MSG message{};
-    while (!state.done && GetMessageW(&message, nullptr, 0, 0) > 0) {
-        if (!IsDialogMessageW(hwnd, &message)) {
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
-        }
-    }
-    if (owner != nullptr) {
-        EnableWindow(owner, TRUE);
-        SetForegroundWindow(owner);
-    }
-    if (state.font != nullptr) {
-        DeleteObject(state.font);
-    }
-    if (state.accepted) {
-        out = state.text;
-    }
-    return state.accepted;
 }
 
 void showInfoMessage(HWND owner, const std::wstring& text, const std::wstring& title) {
@@ -1308,6 +1062,8 @@ void loadState(AppContext& app) {
     const std::wstring wideHost = widen(host);
     state.lastHost = wideHost.empty() ? std::wstring(L"127.0.0.1") : wideHost;
     state.moonlightPath = widen(doc.getOr("launcher", "moonlight_path", ""));
+    // Persist contract hotkey names after loading a launcher file from RC6.
+    app.saveState();
 }
 
 }  // namespace

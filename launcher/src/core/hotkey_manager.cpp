@@ -73,6 +73,20 @@ std::size_t hotkeyActionCount() {
     return static_cast<std::size_t>(HotkeyAction::Count);
 }
 
+bool isFunctionKey(std::string_view key) {
+    if (key.size() < 2 || key.front() != 'F') {
+        return false;
+    }
+    int value = 0;
+    for (std::size_t i = 1; i < key.size(); ++i) {
+        if (std::isdigit(static_cast<unsigned char>(key[i])) == 0) {
+            return false;
+        }
+        value = value * 10 + (key[i] - '0');
+    }
+    return value >= 1 && value <= 24;
+}
+
 HotkeyPreset makePreset(const std::string& id, const std::string& name, const std::string& description,
                         const std::string& prefix) {
     struct LetterBinding {
@@ -91,6 +105,7 @@ HotkeyPreset makePreset(const std::string& id, const std::string& name, const st
         {HotkeyAction::TogglePointerRegionLock, "L"},
         {HotkeyAction::QuitAndExit, "E"},
         {HotkeyAction::ToggleKeyboardGrab, "K"},
+        {HotkeyAction::Hud, "H"},
     };
     HotkeyPreset preset;
     preset.id = id;
@@ -109,25 +124,27 @@ std::string_view hotkeyActionKey(HotkeyAction action) {
         case HotkeyAction::Quit:
             return "quit";
         case HotkeyAction::UngrabInput:
-            return "ungrab_input";
+            return "ungrab";
         case HotkeyAction::ToggleFullScreen:
-            return "toggle_fullscreen";
+            return "fullscreen";
         case HotkeyAction::ToggleStatsOverlay:
-            return "toggle_stats_overlay";
+            return "stats";
         case HotkeyAction::ToggleMouseMode:
-            return "toggle_mouse_mode";
+            return "mousemode";
         case HotkeyAction::ToggleCursorHide:
-            return "toggle_cursor_hide";
+            return "cursor";
         case HotkeyAction::ToggleMinimize:
-            return "toggle_minimize";
+            return "minimize";
         case HotkeyAction::PasteText:
-            return "paste_text";
+            return "pastetext";
         case HotkeyAction::TogglePointerRegionLock:
-            return "toggle_pointer_region_lock";
+            return "regionlock";
         case HotkeyAction::QuitAndExit:
-            return "quit_and_exit";
+            return "quitexit";
         case HotkeyAction::ToggleKeyboardGrab:
-            return "toggle_keyboard_grab";
+            return "keyboardgrab";
+        case HotkeyAction::Hud:
+            return "hud";
         case HotkeyAction::Count:
             break;
     }
@@ -158,6 +175,8 @@ std::string_view hotkeyActionDisplayName(HotkeyAction action) {
             return "Quit stream and exit app";
         case HotkeyAction::ToggleKeyboardGrab:
             return "Toggle system-key capture";
+        case HotkeyAction::Hud:
+            return "Toggle HUD";
         case HotkeyAction::Count:
             break;
     }
@@ -172,7 +191,20 @@ std::optional<HotkeyAction> parseHotkeyActionKey(std::string_view key) {
             return action;
         }
     }
-    return std::nullopt;
+    static const std::unordered_map<std::string, HotkeyAction> legacyKeys = {
+        {"ungrab_input", HotkeyAction::UngrabInput},
+        {"toggle_fullscreen", HotkeyAction::ToggleFullScreen},
+        {"toggle_stats_overlay", HotkeyAction::ToggleStatsOverlay},
+        {"toggle_mouse_mode", HotkeyAction::ToggleMouseMode},
+        {"toggle_cursor_hide", HotkeyAction::ToggleCursorHide},
+        {"toggle_minimize", HotkeyAction::ToggleMinimize},
+        {"paste_text", HotkeyAction::PasteText},
+        {"toggle_pointer_region_lock", HotkeyAction::TogglePointerRegionLock},
+        {"quit_and_exit", HotkeyAction::QuitAndExit},
+        {"toggle_keyboard_grab", HotkeyAction::ToggleKeyboardGrab},
+    };
+    const auto legacy = legacyKeys.find(lower);
+    return legacy == legacyKeys.end() ? std::nullopt : std::optional<HotkeyAction>(legacy->second);
 }
 
 std::string hotkeyModifiersToString(std::uint8_t modifiers) {
@@ -258,8 +290,8 @@ bool parseHotkeyChord(std::string_view text, HotkeyChord& out, std::string* erro
     if (!haveKey) {
         return fail("hotkey chord is missing a key");
     }
-    if (modifiers == ModNone) {
-        return fail("hotkey chord must include at least one modifier");
+    if (modifiers == ModNone && !isFunctionKey(key)) {
+        return fail("hotkey chord must include at least one modifier, except F1-F24");
     }
     if (key == "Delete" && modifiers == static_cast<std::uint8_t>(ModCtrl | ModAlt)) {
         return fail("Ctrl+Alt+Delete is reserved by Windows");
@@ -274,10 +306,11 @@ bool parseHotkeyChord(std::string_view text, HotkeyChord& out, std::string* erro
 }
 
 std::string formatHotkeyChord(const HotkeyChord& chord) {
-    if (!chord.valid() || chord.modifiers == ModNone) {
+    if (!chord.valid() || (chord.modifiers == ModNone && !isFunctionKey(chord.key))) {
         return {};
     }
-    return hotkeyModifiersToString(chord.modifiers) + "+" + chord.key;
+    const std::string modifiers = hotkeyModifiersToString(chord.modifiers);
+    return modifiers.empty() ? chord.key : modifiers + "+" + chord.key;
 }
 
 std::vector<HotkeyPreset> HotkeyManager::presets() {
@@ -412,12 +445,20 @@ std::vector<std::pair<std::string, std::string>> HotkeyManager::toStreamSettings
     return settings;
 }
 
-std::string HotkeyManager::toIni() const {
-    IniDocument doc;
-    for (const auto& entry : toStreamSettings()) {
-        doc.set("streamsettings", entry.first, entry.second);
+std::string HotkeyManager::toCommandLineArgument() const {
+    std::string result;
+    for (std::size_t i = 0; i < hotkeyActionCount(); ++i) {
+        if (i != 0) {
+            result.push_back(';');
+        }
+        const HotkeyAction action = static_cast<HotkeyAction>(i);
+        result += hotkeyActionKey(action);
+        result.push_back('=');
+        if (chords_[i].valid()) {
+            result += formatHotkeyChord(chords_[i]);
+        }
     }
-    return doc.serialize();
+    return result;
 }
 
 bool HotkeyManager::loadFromIni(std::string_view text, std::string* error) {

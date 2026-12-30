@@ -24,6 +24,7 @@ enum class HotkeyAction {
     TogglePointerRegionLock,
     QuitAndExit,
     ToggleKeyboardGrab,
+    Hud,
     Count,
 };
 
@@ -55,8 +56,9 @@ std::string hotkeyModifiersToString(std::uint8_t modifiers);
 
 // Parses canonical Moonlight-style chords such as:
 //   "Ctrl+Alt+Shift+M", "Ctrl+Alt+M", "Alt+F2", "Shift+Win+S"
-// At least one modifier is required. Modifier order is normalized to
-// Ctrl+Alt+Shift+Win. The Windows secure-attention sequence
+// F1-F24 may have no modifier. Other keys need at least one modifier.
+// Modifier order is normalized to Ctrl+Alt+Shift+Win. The Windows
+// secure-attention sequence
 // (Ctrl+Alt+Delete) and unknown keys are rejected.
 bool parseHotkeyChord(std::string_view text, HotkeyChord& out, std::string* error = nullptr);
 std::string formatHotkeyChord(const HotkeyChord& chord);
@@ -85,17 +87,16 @@ public:
     bool isEnabled(HotkeyAction action) const;
     std::vector<std::pair<HotkeyAction, HotkeyAction>> findConflicts() const;
 
-    // Serializes hotkeys using Moonlight QSettings-compatible INI syntax:
-    //   [streamsettings]
-    //   hotkey_quit=Ctrl+Alt+Q
-    //   hotkey_ungrab_input=Ctrl+Alt+Z
-    // Disabled actions are written with an empty value.
-    std::string toIni() const;
+    // Launcher settings use hotkey_<action> names. Disabled actions have an
+    // empty value. Loading also accepts the action names used before RC7.
     std::vector<std::pair<std::string, std::string>> toStreamSettings() const;
 
+    // Builds the value for Moonlight's --hotkeys stream option.
+    std::string toCommandLineArgument() const;
+
     // Reads hotkey_<action> keys from [streamsettings] and/or <action> keys
-    // from [hotkeys]. Missing hotkey keys retain defaults; empty values
-    // disable the action.
+    // from [hotkeys]. Legacy action names migrate on the next launcher save.
+    // Missing keys retain defaults; empty values disable the action.
     bool loadFromIni(std::string_view text, std::string* error = nullptr);
 
 private:

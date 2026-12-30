@@ -1,6 +1,5 @@
 #include "win32/win32_util.h"
 
-#include <bcrypt.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -380,26 +379,6 @@ bool launchElevated(const std::wstring& executable, const std::wstring& argument
         CloseHandle(info.hProcess);
     }
     return true;
-}
-
-std::wstring generateRandomToken(std::size_t bytes) {
-    if (bytes == 0) {
-        return {};
-    }
-    std::vector<unsigned char> buffer(bytes);
-    const NTSTATUS status =
-        BCryptGenRandom(nullptr, buffer.data(), static_cast<ULONG>(buffer.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-    if (status < 0) {
-        return {};
-    }
-    static const wchar_t* hexDigits = L"0123456789abcdef";
-    std::wstring token;
-    token.reserve(bytes * 2);
-    for (const unsigned char value : buffer) {
-        token.push_back(hexDigits[(value >> 4) & 0x0F]);
-        token.push_back(hexDigits[value & 0x0F]);
-    }
-    return token;
 }
 
 }  // namespace seconddesk::win32

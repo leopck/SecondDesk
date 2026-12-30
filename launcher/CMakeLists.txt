@@ -53,7 +53,6 @@ if(WIN32 AND SECONDDESK_BUILD_WIN32_GUI)
     target_link_libraries(SecondDeskLauncher PRIVATE
         seconddesk_launcher_core
         advapi32
-        bcrypt
         comctl32
         comdlg32
         dwmapi

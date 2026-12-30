@@ -49,7 +49,6 @@ private:
         RECT launch;
         RECT pair;
         RECT quick;
-        RECT write;
         RECT profileLabel;
         RECT profileCard;
         RECT moonlightLabel;
@@ -73,7 +72,6 @@ private:
     HWND launchButton_ = nullptr;
     HWND pairButton_ = nullptr;
     HWND quickButton_ = nullptr;
-    HWND writeButton_ = nullptr;
     std::vector<HWND> profileButtons_;
     std::wstring note_;
 };
@@ -92,7 +90,6 @@ ConnectView::Layout ConnectView::computeLayout(const RECT& client) const {
     layout.launch = RECT{pad, S(148), pad + S(150), S(182)};
     layout.pair = RECT{pad + S(160), S(148), pad + S(290), S(182)};
     layout.quick = RECT{pad + S(300), S(148), pad + S(470), S(182)};
-    layout.write = RECT{pad + S(480), S(148), pad + S(670), S(182)};
     layout.profileLabel = RECT{pad, S(198), right - pad, S(216)};
     layout.pillsTop = S(220);
     layout.pillsHeight = S(30);
@@ -115,8 +112,6 @@ void ConnectView::onCreate() {
                                      theme::kBackground);
     quickButton_ = createCustomButton(hwnd_, kIdConnectQuickStream, L"Quick Stream Desktop", ButtonKind::Secondary,
                                       false, theme::kBackground);
-    writeButton_ = createCustomButton(hwnd_, kIdConnectWriteConfig, L"Write Moonlight Config",
-                                      ButtonKind::Secondary, false, theme::kBackground);
     rebuildProfileButtons();
     note_ = L"Tip: Pair once from Moonlight, then use Quick Stream Desktop for one-click sessions with the active "
             L"profile applied as Moonlight CLI flags.";
@@ -162,7 +157,6 @@ void ConnectView::onLayout(const RECT& client) {
     moveControl(launchButton_, layout.launch);
     moveControl(pairButton_, layout.pair);
     moveControl(quickButton_, layout.quick);
-    moveControl(writeButton_, layout.write);
     const int pillWidth = scale(210, app_.dpi);
     for (std::size_t i = 0; i < profileButtons_.size(); ++i) {
         const int x = static_cast<int>(layout.hostEdit.left) +
@@ -342,8 +336,10 @@ bool ConnectView::onCommand(int id, int notifyCode, HWND control) {
                 showErrorMessage(hwnd_, L"No active stream profile.");
                 return true;
             }
-            const std::vector<std::string> rawArgs =
+            const             std::vector<std::string> rawArgs =
                 core::ProfileManager::toMoonlightCliArguments(*profile, narrow(host));
+            rawArgs.emplace_back("--hotkeys");
+            rawArgs.emplace_back(app_.state.hotkeys.toCommandLineArgument());
             std::vector<std::wstring> wideArgs;
             wideArgs.reserve(rawArgs.size());
             for (const std::string& arg : rawArgs) {
@@ -352,23 +348,6 @@ bool ConnectView::onCommand(int id, int notifyCode, HWND control) {
             app_.saveState();
             launchMoonlightClient(joinArguments(wideArgs),
                                   L"Launched quick stream to " + host + L" using " + widen(profile->name) + L".");
-            return true;
-        }
-        case kIdConnectWriteConfig: {
-            const core::StreamProfile* profile = app_.state.profiles.activeProfile();
-            if (profile == nullptr) {
-                showErrorMessage(hwnd_, L"No active stream profile.");
-                return true;
-            }
-            const std::string ini = core::ProfileManager::toMoonlightIni(
-                *profile, app_.state.hotkeys.toStreamSettings());
-            const std::wstring path = app_.moonlightConfigPath();
-            if (!ensureDirectory(app_.state.configDir) || !writeUtf8File(path, ini)) {
-                showErrorMessage(hwnd_, L"Could not write Moonlight config to:\n" + path);
-                return true;
-            }
-            note_ = L"Wrote Moonlight [streamsettings] INI to " + path;
-            InvalidateRect(hwnd_, nullptr, FALSE);
             return true;
         }
         default:
@@ -838,7 +817,6 @@ private:
         RECT applyChord;
         RECT clearChord;
         RECT resetPreset;
-        RECT writeIni;
         RECT hotkeyStatus;
     };
 
@@ -847,7 +825,6 @@ private:
     void loadProfileFields();
     void updateHotkeyUi();
     void saveProfileFromFields();
-    void writeMoonlightIni();
 
     HWND widthEdit_ = nullptr;
     HWND heightEdit_ = nullptr;
@@ -863,7 +840,6 @@ private:
     HWND applyChordButton_ = nullptr;
     HWND clearChordButton_ = nullptr;
     HWND resetPresetButton_ = nullptr;
-    HWND writeIniButton_ = nullptr;
     int selectedAction_ = 0;
     std::wstring profileStatus_;
     std::wstring hotkeyStatus_;
@@ -966,8 +942,6 @@ ProfilesView::Layout ProfilesView::computeLayout(const RECT& client) const {
                              chordY + S(26)};
     const int bottomRowY = chordY + S(32);
     layout.resetPreset = RECT{rightX, bottomRowY, rightX + S(122), bottomRowY + S(28)};
-    layout.writeIni = RECT{layout.resetPreset.right + S(8), bottomRowY, layout.resetPreset.right + S(8) + S(178),
-                           bottomRowY + S(28)};
     const int hotkeyStatusY = bottomRowY + S(34);
     layout.hotkeyStatus = RECT{rightX, hotkeyStatusY, rightX + rightWidth, hotkeyStatusY + S(46)};
     return layout;
@@ -1006,8 +980,6 @@ void ProfilesView::onCreate() {
                                            theme::kBackground);
     resetPresetButton_ = createCustomButton(hwnd_, kIdChordResetPreset, L"Reset Preset", ButtonKind::Secondary,
                                             false, theme::kBackground);
-    writeIniButton_ = createCustomButton(hwnd_, kIdWriteHotkeyIni, L"Write Moonlight INI", ButtonKind::Secondary,
-                                         false, theme::kBackground);
 
     rebuildProfileButtons();
     loadProfileFields();
@@ -1115,7 +1087,6 @@ void ProfilesView::onLayout(const RECT& client) {
     place(applyChordButton_, layout.applyChord);
     place(clearChordButton_, layout.clearChord);
     place(resetPresetButton_, layout.resetPreset);
-    place(writeIniButton_, layout.writeIni);
 }
 
 void ProfilesView::onPaint(HDC dc, const RECT& client) {
@@ -1123,7 +1094,7 @@ void ProfilesView::onPaint(HDC dc, const RECT& client) {
     drawTextLine(dc, L"Profiles & Hotkeys", layout.heading, theme::kText, app_.fonts.get(FontRole::Heading),
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     drawTextLine(dc,
-                 L"Edit the active profile and customize hotkeys. Keys match Moonlight's [streamsettings] INI format.",
+                 L"Edit the active profile and customize hotkeys. Quick Stream passes them with --hotkeys.",
                  layout.subtitle, theme::kTextMuted, app_.fonts.get(FontRole::Small),
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
@@ -1164,7 +1135,7 @@ void ProfilesView::onPaint(HDC dc, const RECT& client) {
     }
     drawTextLine(dc, L"Actions (select one, then edit chord)", layout.actionTitle, theme::kText,
                  app_.fonts.get(FontRole::BodyBold), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    drawTextLine(dc, L"Chord (example: Ctrl+Alt+M; empty disables)", layout.chordLabel, theme::kTextMuted,
+    drawTextLine(dc, L"Chord (Ctrl+Alt+M, F9, or empty to disable)", layout.chordLabel, theme::kTextMuted,
                  app_.fonts.get(FontRole::Small), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     if (!hotkeyStatus_.empty()) {
         drawWrappedText(dc, hotkeyStatus_, layout.hotkeyStatus.left, layout.hotkeyStatus.top,
@@ -1215,24 +1186,6 @@ void ProfilesView::saveProfileFromFields() {
     app_.notifyStateChanged();
     loadProfileFields();
     profileStatus_ = L"Profile saved: " + widen(updated.name);
-    InvalidateRect(hwnd_, nullptr, FALSE);
-}
-
-void ProfilesView::writeMoonlightIni() {
-    const core::StreamProfile* active = app_.state.profiles.activeProfile();
-    if (active == nullptr) {
-        hotkeyStatus_ = L"No active profile.";
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        return;
-    }
-    const std::string ini =
-        core::ProfileManager::toMoonlightIni(*active, app_.state.hotkeys.toStreamSettings());
-    const std::wstring path = app_.moonlightConfigPath();
-    if (!ensureDirectory(app_.state.configDir) || !writeUtf8File(path, ini)) {
-        hotkeyStatus_ = L"Failed to write " + path;
-    } else {
-        hotkeyStatus_ = L"Wrote Moonlight [streamsettings] INI to " + path;
-    }
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -1340,9 +1293,6 @@ bool ProfilesView::onCommand(int id, int notifyCode, HWND control) {
             InvalidateRect(hwnd_, nullptr, FALSE);
             return true;
         }
-        case kIdWriteHotkeyIni:
-            writeMoonlightIni();
-            return true;
         default:
             return false;
     }

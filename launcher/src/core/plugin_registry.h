@@ -45,6 +45,7 @@ struct PluginTool {
     std::string summary;
     std::string usage;
     std::string limitation;
+    bool launchable = true;
 };
 
 struct DriverAddon {

@@ -13,9 +13,10 @@ Sunshine and Moonlight:
 
 - Keep the native DXGI capture -> hardware encoder -> low-latency UDP video
   path and Moonlight's decoder/input stack.
-- Add productivity features that `mstsc` users expect: rich bidirectional
-  clipboard, multi-monitor spanning, drive/print/microphone redirection,
-  virtual display and USB/IP options, privacy curtain, and window tracking.
+- Add productivity features that `mstsc` users expect. Rich clipboard and
+  multi-monitor support exist in the engine forks. Drive, print, and
+  microphone redirection wait for the bulk connection. Third-party driver
+  entries only launch official installers downloaded by the user.
 - Present one launcher, one installer, saved profiles, and ergonomic
   customizable hotkeys.
 - Stay clearly GPLv3 with visible attribution, corresponding source, and
@@ -31,7 +32,7 @@ SecondDesk (umbrella, GPLv3)
 │   ├── src/core/          pure C++17, no Windows headers, unit-tested
 │   │   ├── ini.*          ordered INI parser/serializer
 │   │   ├── profile_manager.*   Productivity 4:4:4 / Gaming Low-Latency
-│   │   ├── hotkey_manager.*    presets, chord parser, Moonlight INI keys
+│   │   ├── hotkey_manager.*    presets, chord parser, --hotkeys CLI value
 │   │   ├── sunshine_controller.*  service status abstraction + controller
 │   │   └── plugin_registry.*   Phase 2-4 tools + Phase 3 driver catalog
 │   └── src/win32/         native Win32 dark-mode GUI (SecondDeskLauncher.exe)
@@ -170,15 +171,16 @@ host key names (`clipboard_sync`, `adaptive_bitrate`,
 
 ### 5.3 Hotkey manager
 
-`HotkeyManager` models Moonlight's 11 `KeyCombo` actions. It parses and
-formats chords with canonical modifier order `Ctrl+Alt+Shift+Win+<key>`,
-accepts modifier and key aliases, requires at least one modifier, rejects
-duplicate modifiers, unknown keys, multiple keys, and `Ctrl+Alt+Delete`
-(Windows secure attention). It provides three presets (Simple Ctrl+Alt,
-Classic Ctrl+Alt+Shift, Single-Modifier Alt+Key), allows per-action edits and
-clearing, detects duplicate chords, and serializes to Moonlight-compatible
-`[streamsettings]` keys `hotkey_<action>=<chord>`. Loading also accepts a
-compact `[hotkeys]` section. Unknown future action keys are ignored.
+`HotkeyManager` models the 12 contract actions: `quit`, `ungrab`, `fullscreen`,
+`stats`, `mousemode`, `cursor`, `minimize`, `pastetext`, `regionlock`,
+`quitexit`, `keyboardgrab`, and `hud`. It formats chords with canonical
+modifier order `Ctrl+Alt+Shift+Win+<key>`. Other keys need a modifier;
+`F1`-`F24` can stand alone. The parser rejects unknown keys, duplicates,
+multiple keys, and `Ctrl+Alt+Delete`. Three presets, custom edits, empty
+chords, and conflict detection feed one `--hotkeys` value for Quick Stream.
+The launcher saves contract names in its own INI file and migrates the RC6
+names on the next save. There is no exported Moonlight configuration file.
+Unknown future action keys remain ignored.
 
 ### 5.4 Sunshine status controller abstraction
 
@@ -203,16 +205,18 @@ operation paths.
 
 `PluginRegistry` is pure data plus role logic:
 
-- Six plugin tools: `webdav-bridge`, `print-relay`, `mic-bridge`,
-  `driver-manager`, `curtain-mode`, `remoteapp`, with executable names,
-  phase, role scope, summary, usage, and limitation text.
+- Five product tool entries: `webdav-bridge`, `print-relay`, `mic-bridge`,
+  `driver-manager`, and `curtain-mode`. The first three have
+  `launchable=false`; the interface says **Not available yet** and does not
+  start them until the bulk connection lands.
 - Four driver add-ons with the exact DriverManager allow matrix:
   - `sudovda` (Host Only, Workstation)
   - `usbipd-win` (Client Only)
   - `usbip-win2` (Host Only)
   - `winfsp` (Client Only, Workstation)
   Each has upstream URL, license text, source offer URL, `requiresAdmin=true`,
-  and `bundled=false`.
+  and `bundled=false`. The interface states that these entries only launch an
+  official installer that the user downloads. They do not download a driver.
 - `InstallRole` (`Workstation`, `ClientOnly`, `HostOnly`) and `RoleScope`
   rules (`Client` = Client Only or Workstation; `Host` = Host Only or
   Workstation; `Both` = all roles; `ClientOnly`; `HostOnly`).
@@ -243,10 +247,9 @@ C++17, and dark-mode styling:
   `[launcher]`, `[profile <id>]`, and `[streamsettings] hotkey_*` entries.
   Configuration is written atomically enough for user settings via Win32
   file APIs; failures are surfaced as UI messages.
-- Bridge launches select a folder or mode, generate a random token with
-  `BCryptGenRandom`, launch the helper executable from the adjacent `tools/`
-  folder, and show the exact usage/mount/authentication details. Limitations
-  are shown alongside every card.
+- Bridge cards show the exact availability and limits. Drive, print, and
+  microphone actions are disabled until the bulk connection supplies a tunnel.
+  The driver manager and privacy helper can start from their cards.
 - Driver view filters checkboxes by the installed role (read from
   `HKLM\Software\SecondDesk\Role`, with component fallback), disables
   disallowed or missing entries, allows one selected notice at a time
@@ -295,13 +298,20 @@ compatibility:
   Role drives `[Files]` `Check:` functions and is stored in
   `HKLM\Software\SecondDesk\Role`. `/ROLE=workstation|client|host` supports
   unattended installs and skips the page.
-- Payload macros: `PayloadDir` (default `..\dist\windows`),
-  `AllowMissingPayload` (default `0`; set `1` only for syntax checks).
-  Compile-time checks reject missing launcher/plugins/Moonlight/Sunshine
-  payloads unless `AllowMissingPayload=1`.
-- Payload layout: launcher at `{app}`, Moonlight files under `{app}\client`,
-  Sunshine MSI under `{app}\host\sunshine`, plugin tools under `{app}\tools`,
-  legal files under `{app}\licenses`.
+- `PayloadDir` defaults to `..\dist\windows`. Compile-time checks reject every
+  missing launcher, plugin, Moonlight, or Sunshine payload. There is no skip
+  flag or bypass. CI downloads all four locked engine assets and verifies
+  their SHA-256 before compilation. A negative CI build removes Moonlight and
+  requires compilation to fail.
+- Payload layout: launcher at `{app}`, both Moonlight architectures in the
+  staged payload, matching machine architecture under `{app}\client`, Sunshine
+  MSIs under `{app}\host\sunshine`, helpers under `{app}\tools`, and legal
+  files under `{app}\licenses`.
+- Portable mode: staging strips Moonlight's `portable.dat`, and install deletes
+  any old marker. `app/main.cpp` redirects QSettings to the current directory
+  when this marker exists. The launcher's current directory is `{app}\client`,
+  so retaining it would write under Program Files and divide settings from an
+  existing install. Standard per-user settings are the required behavior.
 - Host service installation: `msiexec /i <arch MSI> /qn /norestart` run after
   files copy; MSI deferred custom actions register/start the isolated
   `SunshineService` LocalSystem service. Arch selection uses ARM64 process
@@ -310,8 +320,12 @@ compatibility:
   role launches `SecondDeskDriverManager.exe --mere-aggregate --role <role>
   --select <id>` (one `--select` per invocation), and the group task alone
   opens the catalog without `--select`.
-- Uninstall: runs `msiexec /x` on the bundled MSI before files are removed.
+- Uninstall: runs `msiexec /x` on the matching MSI before files are removed.
+  Host install and uninstall failures are errors, with MSI logs preserved.
 - Post-install: optional launch of `SecondDeskLauncher.exe`.
+- Windows CI: silently installs each role separately. It checks payload files,
+  `Moonlight.exe --version`, service registration, HTTPS response, launcher
+  lifetime, silent uninstall, and service removal. Failure logs are artifacts.
 
 ## 8. Lean 4 formal verification scope
 
@@ -345,8 +359,8 @@ tests, Lean proofs, and live two-PC runs are complementary evidence.
   blocked by desktop EULA/kernel behavior.
 - No locked-host independent session. `Win+L` switches to Winlogon; the
   curtain/virtual-display path requires an unlocked logged-in session.
-- RemoteApp tracking is geometry-level (root window + owned popups), with no
-  RDP RAIL shell integration or process isolation.
+- Drive, print, and microphone redirection are not available in the launcher.
+  Their low-level helpers need the bulk connection to work across PCs.
 - Phase 3 drivers require their own signed drivers and licenses. SecondDesk
   enforces role direction and SHA-256 verification and displays license/source
   URLs, but does not sign or relicense third-party drivers.
