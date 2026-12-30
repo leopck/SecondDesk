@@ -336,7 +336,7 @@ bool ConnectView::onCommand(int id, int notifyCode, HWND control) {
                 showErrorMessage(hwnd_, L"No active stream profile.");
                 return true;
             }
-            const             std::vector<std::string> rawArgs =
+            std::vector<std::string> rawArgs =
                 core::ProfileManager::toMoonlightCliArguments(*profile, narrow(host));
             rawArgs.emplace_back("--hotkeys");
             rawArgs.emplace_back(app_.state.hotkeys.toCommandLineArgument());
