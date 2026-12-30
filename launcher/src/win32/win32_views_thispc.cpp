@@ -245,7 +245,7 @@ void ThisPcView::onPaint(HDC dc, const RECT& client) {
             ? micError_
             : L"Still required: install a virtual audio cable (such as VB-Cable) and set its input as the default playback device on this PC so apps can hear your remote microphone.";
     drawWrappedText(dc, micNote, l.micToggleBtn.right + S(16), l.micToggleBtn.top - S(4),
-                    std::max(S(100), hr - (l.micToggleBtn.right + S(16))),
+                    std::max(S(100), hr - static_cast<int>(l.micToggleBtn.right) - S(16)),
                     !micError_.empty() ? pal.danger : pal.textMuted, app_.fonts.get(FontRole::Small));
 }
 
