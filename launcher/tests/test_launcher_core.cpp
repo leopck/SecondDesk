@@ -1194,6 +1194,46 @@ void testLayoutCheckAndPng() {
     CHECK_EQ(png[23], static_cast<std::uint8_t>(3));  // height low byte in IHDR
     CHECK_TRUE(!encodeRgbPng(0, 3, pixels.data(), 0, png));
 
+    // Text-fit check catches truncated switch labels like "Shared folder" in an 80px rect.
+    std::vector<UiTextFitCheck> textChecks = {
+        {"button", "Shared folder", 92, 18, 80, 32},
+        {"button", "Printer", 48, 18, 42, 32},
+        {"label", "Computers", 74, 24, 200, 32},
+    };
+    const auto fitIssues = checkTextFit(textChecks);
+    CHECK_EQ(fitIssues.size(), static_cast<std::size_t>(2));
+    CHECK_TRUE(fitIssues[0].description.find("Shared folder") != std::string::npos);
+    CHECK_TRUE(fitIssues[1].description.find("Printer") != std::string::npos);
+
+    // Quality summary reflects display mode instead of misleadingly showing 2560x1440 for All my monitors.
+    ProfileManager pm;
+    const StreamProfile* work = pm.find(kProductivityProfileId);
+    CHECK_TRUE(work != nullptr);
+    if (work != nullptr) {
+        const std::string sep = formatQualitySummary(*work, DisplayMode::Separate);
+        const std::string comb = formatQualitySummary(*work, DisplayMode::Combined);
+        const std::string one = formatQualitySummary(*work, DisplayMode::One);
+        CHECK_TRUE(sep.find("Each monitor's own size") != std::string::npos);
+        CHECK_TRUE(sep.find("2560x1440") == std::string::npos);
+        CHECK_TRUE(comb.find("Remote desktop size") != std::string::npos);
+        CHECK_TRUE(comb.find("2560x1440") == std::string::npos);
+        CHECK_TRUE(one.find("2560x1440") != std::string::npos);
+    }
+
+    // Plain-word shortcut names.
+    CHECK_EQ(hotkeyActionDisplayName(HotkeyAction::Hud), std::string_view("Show quick menu"));
+    CHECK_EQ(hotkeyActionDisplayName(HotkeyAction::TogglePointerRegionLock),
+             std::string_view("Keep mouse inside the window"));
+    CHECK_EQ(hotkeyActionDisplayName(HotkeyAction::ToggleKeyboardGrab),
+             std::string_view("Send Windows shortcuts to the remote PC"));
+    CHECK_EQ(hotkeyActionDisplayName(HotkeyAction::Quit), std::string_view("Disconnect"));
+    CHECK_EQ(hotkeyActionDisplayName(HotkeyAction::QuitAndExit), std::string_view("Disconnect and close"));
+    CHECK_EQ(hotkeyActionDisplayName(HotkeyAction::UngrabInput), std::string_view("Release mouse and keyboard"));
+    CHECK_EQ(hotkeyActionDisplayName(HotkeyAction::ToggleStatsOverlay),
+             std::string_view("Show connection details"));
+    CHECK_EQ(hotkeyActionDisplayName(HotkeyAction::ToggleMouseMode),
+             std::string_view("Switch between desktop and game mouse"));
+
     // Plain host summary & PIN page URL.
     SunshineStatus status;
     status.service = ServiceState::Running;

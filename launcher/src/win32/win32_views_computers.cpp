@@ -114,6 +114,7 @@ private:
     void submitForm();
     void startPairing(const core::SavedComputer& pc);
     void startConnection(const core::SavedComputer& pc);
+    void stopConnection();
     void selectQualityProfile(std::string_view profileId);
     std::wstring activeQualitySummary() const;
 
@@ -158,14 +159,19 @@ ComputersView::Layout ComputersView::computeLayout(const RECT& client) const {
     Layout l{};
     l.pad = pad;
     l.contentRight = right;
-    l.heading = RECT{pad, S(14), right - S(320), S(46)};
-    l.addBtn = RECT{right - S(148), S(14), right, S(46)};
-    l.nextPage = RECT{l.addBtn.left - S(72), S(14), l.addBtn.left - S(8), S(46)};
-    l.prevPage = RECT{l.nextPage.left - S(72), S(14), l.nextPage.left - S(8), S(46)};
+    const int addW = measureButtonWidth(addBtn_, dpi, 136);
+    const int nextW = measureButtonWidth(nextPageBtn_, dpi, 56);
+    const int prevW = measureButtonWidth(prevPageBtn_, dpi, 56);
+    l.addBtn = RECT{right - addW, S(14), right, S(46)};
+    l.nextPage = RECT{l.addBtn.left - S(8) - nextW, S(14), l.addBtn.left - S(8), S(46)};
+    l.prevPage = RECT{l.nextPage.left - S(8) - prevW, S(14), l.nextPage.left - S(8), S(46)};
+    l.heading = RECT{pad, S(14), l.prevPage.left - S(12), S(46)};
 
     l.formPanel = RECT{pad, S(56), right, S(104)};
-    l.formCancel = RECT{right - S(94), S(64), right - S(12), S(96)};
-    l.formSave = RECT{l.formCancel.left - S(92), S(64), l.formCancel.left - S(8), S(96)};
+    const int cancelW = measureButtonWidth(formCancelBtn_, dpi, 76);
+    const int saveW = measureButtonWidth(formSaveBtn_, dpi, 76);
+    l.formCancel = RECT{right - S(12) - cancelW, S(64), right - S(12), S(96)};
+    l.formSave = RECT{l.formCancel.left - S(8) - saveW, S(64), l.formCancel.left - S(8), S(96)};
     if (formMode_ == InlineFormMode::Rename) {
         l.nameEdit = RECT{pad + S(12), S(66), l.formSave.left - S(12), S(94)};
         l.addrEdit = RECT{0, 0, 0, 0};
@@ -177,7 +183,8 @@ ComputersView::Layout ComputersView::computeLayout(const RECT& client) const {
     }
 
     l.pairPanel = RECT{pad, S(56), right, S(136)};
-    l.pairCancel = RECT{right - S(146), S(78), right - S(14), S(112)};
+    const int pairCancelW = measureButtonWidth(pairCancelBtn_, dpi, 124);
+    l.pairCancel = RECT{right - S(14) - pairCancelW, S(78), right - S(14), S(112)};
 
     const int sessionHeight = S(146);
     const int optionsHeight = S(146);
@@ -198,33 +205,46 @@ ComputersView::Layout ComputersView::computeLayout(const RECT& client) const {
     }
     l.cardSlots = std::max(1, slots);
 
-    // Compact options row inside l.optionsPanel
+    // Compact options row inside l.optionsPanel (all rows share one label column)
     const int optLeft = l.optionsPanel.left + S(16);
+    const int labelColRight = optLeft + S(146);
+    const int ctrlLeft = labelColRight + S(10);
     const int row1Top = l.optionsPanel.top + S(14);
     const int row2Top = row1Top + S(42);
     const int row3Top = row2Top + S(42);
     const int pillH = S(32);
 
-    l.dispLabel = RECT{optLeft, row1Top, optLeft + S(88), row1Top + pillH};
-    l.dispSep = RECT{l.dispLabel.right + S(8), row1Top, l.dispLabel.right + S(8) + S(144), row1Top + pillH};
-    l.dispComb = RECT{l.dispSep.right + S(8), row1Top, l.dispSep.right + S(8) + S(144), row1Top + pillH};
-    l.dispOne = RECT{l.dispComb.right + S(8), row1Top, l.dispComb.right + S(8) + S(118), row1Top + pillH};
+    const int dispSepW = measureButtonWidth(dispSepBtn_, dpi, 128);
+    const int dispCombW = measureButtonWidth(dispCombBtn_, dpi, 128);
+    const int dispOneW = measureButtonWidth(dispOneBtn_, dpi, 104);
+    l.dispLabel = RECT{optLeft, row1Top, labelColRight, row1Top + pillH};
+    l.dispSep = RECT{ctrlLeft, row1Top, ctrlLeft + dispSepW, row1Top + pillH};
+    l.dispComb = RECT{l.dispSep.right + S(8), row1Top, l.dispSep.right + S(8) + dispCombW, row1Top + pillH};
+    l.dispOne = RECT{l.dispComb.right + S(8), row1Top, l.dispComb.right + S(8) + dispOneW, row1Top + pillH};
 
-    l.qualLabel = RECT{optLeft, row2Top, optLeft + S(88), row2Top + pillH};
-    l.qualWork = RECT{l.qualLabel.right + S(8), row2Top, l.qualLabel.right + S(8) + S(92), row2Top + pillH};
-    l.qualGame = RECT{l.qualWork.right + S(8), row2Top, l.qualWork.right + S(8) + S(92), row2Top + pillH};
-    l.qualCustom = RECT{l.qualGame.right + S(8), row2Top, l.qualGame.right + S(8) + S(96), row2Top + pillH};
-    l.qualSummary = RECT{l.qualCustom.right + S(16), row2Top, l.optionsPanel.right - S(16), row2Top + pillH};
+    const int qualWorkW = measureButtonWidth(qualWorkBtn_, dpi, 68);
+    const int qualGameW = measureButtonWidth(qualGameBtn_, dpi, 68);
+    const int qualCustomW = measureButtonWidth(qualCustomBtn_, dpi, 76);
+    l.qualLabel = RECT{optLeft, row2Top, labelColRight, row2Top + pillH};
+    l.qualWork = RECT{ctrlLeft, row2Top, ctrlLeft + qualWorkW, row2Top + pillH};
+    l.qualGame = RECT{l.qualWork.right + S(8), row2Top, l.qualWork.right + S(8) + qualGameW, row2Top + pillH};
+    l.qualCustom = RECT{l.qualGame.right + S(8), row2Top, l.qualGame.right + S(8) + qualCustomW, row2Top + pillH};
+    l.qualSummary = RECT{l.qualCustom.right + S(14), row2Top, l.optionsPanel.right - S(14), row2Top + pillH};
 
-    l.svcLabel = RECT{optLeft, row3Top, optLeft + S(148), row3Top + pillH};
-    l.svcDrive = RECT{l.svcLabel.right + S(8), row3Top, l.svcLabel.right + S(8) + S(142), row3Top + pillH};
-    l.svcPrint = RECT{l.svcDrive.right + S(10), row3Top, l.svcDrive.right + S(10) + S(104), row3Top + pillH};
-    l.svcMic = RECT{l.svcPrint.right + S(10), row3Top, l.svcPrint.right + S(10) + S(130), row3Top + pillH};
+    const int svcDriveW = measureButtonWidth(svcDriveBtn_, dpi, 130);
+    const int svcPrintW = measureButtonWidth(svcPrintBtn_, dpi, 100);
+    const int svcMicW = measureButtonWidth(svcMicBtn_, dpi, 124);
+    l.svcLabel = RECT{optLeft, row3Top, labelColRight, row3Top + pillH};
+    l.svcDrive = RECT{ctrlLeft, row3Top, ctrlLeft + svcDriveW, row3Top + pillH};
+    l.svcPrint = RECT{l.svcDrive.right + S(10), row3Top, l.svcDrive.right + S(10) + svcPrintW, row3Top + pillH};
+    l.svcMic = RECT{l.svcPrint.right + S(10), row3Top, l.svcPrint.right + S(10) + svcMicW, row3Top + pillH};
 
-    // Session panel action buttons (bottom right, disjoint)
+    // Session panel action buttons (bottom right, measured from text)
     const int btnY = l.sessionPanel.bottom - S(42);
-    l.copyMountBtn = RECT{l.sessionPanel.right - S(204), btnY, l.sessionPanel.right - S(14), btnY + S(32)};
-    l.copyPrintBtn = RECT{l.copyMountBtn.left - S(168), btnY, l.copyMountBtn.left - S(10), btnY + S(32)};
+    const int copyMountW = measureButtonWidth(copyMountBtn_, dpi, 176);
+    const int copyPrintW = measureButtonWidth(copyPrintBtn_, dpi, 146);
+    l.copyMountBtn = RECT{l.sessionPanel.right - S(14) - copyMountW, btnY, l.sessionPanel.right - S(14), btnY + S(32)};
+    l.copyPrintBtn = RECT{l.copyMountBtn.left - S(10) - copyPrintW, btnY, l.copyMountBtn.left - S(10), btnY + S(32)};
 
     return l;
 }
@@ -248,15 +268,16 @@ void ComputersView::clampPage(int slots) {
 }
 
 void ComputersView::onCreate() {
-    addBtn_ = createButton(hwnd_, kIdCompAdd, L"+ Add computer", ButtonKind::Primary);
-    prevPageBtn_ = createButton(hwnd_, kIdCompPagePrev, L"Prev", ButtonKind::Ghost);
-    nextPageBtn_ = createButton(hwnd_, kIdCompPageNext, L"Next", ButtonKind::Ghost);
+    addBtn_ = createButton(hwnd_, kIdCompAdd, L"+ Add computer", ButtonKind::Primary, false, SurfaceBg::Page);
+    prevPageBtn_ = createButton(hwnd_, kIdCompPagePrev, L"Prev", ButtonKind::Ghost, false, SurfaceBg::Page);
+    nextPageBtn_ = createButton(hwnd_, kIdCompPageNext, L"Next", ButtonKind::Ghost, false, SurfaceBg::Page);
 
     nameEdit_ = createEdit(hwnd_, kIdCompNameEdit, app_.fonts.get(FontRole::Body));
     addrEdit_ = createEdit(hwnd_, kIdCompAddrEdit, app_.fonts.get(FontRole::Body));
-    formSaveBtn_ = createButton(hwnd_, kIdCompFormSave, L"Save", ButtonKind::Primary);
-    formCancelBtn_ = createButton(hwnd_, kIdCompFormCancel, L"Cancel", ButtonKind::Secondary);
-    pairCancelBtn_ = createButton(hwnd_, kIdCompCancelPair, L"Cancel pairing", ButtonKind::Secondary);
+    formSaveBtn_ = createButton(hwnd_, kIdCompFormSave, L"Save", ButtonKind::Primary, false, SurfaceBg::Panel);
+    formCancelBtn_ = createButton(hwnd_, kIdCompFormCancel, L"Cancel", ButtonKind::Secondary, false, SurfaceBg::Panel);
+    pairCancelBtn_ = createButton(hwnd_, kIdCompCancelPair, L"Cancel pairing", ButtonKind::Secondary, false,
+                                  SurfaceBg::AccentSoft);
 
     for (int i = 0; i < kMaxVisibleCards; ++i) {
         cardButtons_[static_cast<std::size_t>(i)].connectBtn =
@@ -347,6 +368,38 @@ void ComputersView::onLayout(const RECT& client) {
     const auto& pcs = app_.state.config.computers.computers();
     const int startIndex = page_ * l.cardSlots;
 
+    // First configure button labels/kinds/enabled states so measured widths are exact.
+    int uniformPrimaryW = S(104);
+    int uniformRenameW = S(74);
+    int uniformRemoveW = S(74);
+    for (int i = 0; i < kMaxVisibleCards; ++i) {
+        const auto& btns = cardButtons_[static_cast<std::size_t>(i)];
+        const int idx = startIndex + i;
+        if (i >= l.cardSlots || idx >= static_cast<int>(pcs.size())) {
+            continue;
+        }
+        const core::SavedComputer& pc = pcs[static_cast<std::size_t>(idx)];
+        const bool isConnected = app_.session.running && app_.session.computerId == pc.id;
+        if (!pc.paired) {
+            setButtonText(btns.pairBtn, L"Pair");
+            setButtonKind(btns.pairBtn, ButtonKind::Primary);
+            EnableWindow(btns.pairBtn, app_.pairing.running ? FALSE : TRUE);
+            uniformPrimaryW = std::max(uniformPrimaryW, measureButtonWidth(btns.pairBtn, dpi, 104));
+        } else if (isConnected) {
+            setButtonText(btns.connectBtn, L"Disconnect");
+            setButtonKind(btns.connectBtn, ButtonKind::Danger);
+            EnableWindow(btns.connectBtn, TRUE);
+            uniformPrimaryW = std::max(uniformPrimaryW, measureButtonWidth(btns.connectBtn, dpi, 104));
+        } else {
+            setButtonText(btns.connectBtn, L"Connect");
+            setButtonKind(btns.connectBtn, ButtonKind::Primary);
+            EnableWindow(btns.connectBtn, app_.session.running ? FALSE : TRUE);
+            uniformPrimaryW = std::max(uniformPrimaryW, measureButtonWidth(btns.connectBtn, dpi, 104));
+        }
+        uniformRenameW = std::max(uniformRenameW, measureButtonWidth(btns.renameBtn, dpi, 70));
+        uniformRemoveW = std::max(uniformRemoveW, measureButtonWidth(btns.removeBtn, dpi, 70));
+    }
+
     for (int i = 0; i < kMaxVisibleCards; ++i) {
         const auto& btns = cardButtons_[static_cast<std::size_t>(i)];
         const int idx = startIndex + i;
@@ -364,25 +417,21 @@ void ComputersView::onLayout(const RECT& client) {
         const int gap = S(8);
 
         int cursor = l.contentRight - S(14);
-        const RECT removeRect{cursor - S(76), btnTop, cursor, btnBottom};
+        const RECT removeRect{cursor - uniformRemoveW, btnTop, cursor, btnBottom};
         cursor = removeRect.left - gap;
-        const RECT renameRect{cursor - S(76), btnTop, cursor, btnBottom};
+        const RECT renameRect{cursor - uniformRenameW, btnTop, cursor, btnBottom};
         cursor = renameRect.left - gap;
+        const RECT primaryRect{cursor - uniformPrimaryW, btnTop, cursor, btnBottom};
 
-        RECT pairRect{0, 0, 0, 0};
         if (!pc.paired) {
-            pairRect = RECT{cursor - S(64), btnTop, cursor, btnBottom};
-            cursor = pairRect.left - gap;
-        }
-        const RECT connectRect{cursor - S(94), btnTop, cursor, btnBottom};
-
-        moveControl(btns.connectBtn, connectRect);
-        showControl(btns.connectBtn, true);
-        if (!pc.paired) {
-            moveControl(btns.pairBtn, pairRect);
+            // Unpaired: Pair is the primary action; Connect is hidden.
+            showControl(btns.connectBtn, false);
+            moveControl(btns.pairBtn, primaryRect);
             showControl(btns.pairBtn, true);
         } else {
             showControl(btns.pairBtn, false);
+            moveControl(btns.connectBtn, primaryRect);
+            showControl(btns.connectBtn, true);
         }
         moveControl(btns.renameBtn, renameRect);
         showControl(btns.renameBtn, true);
@@ -410,13 +459,7 @@ std::wstring ComputersView::activeQualitySummary() const {
     if (profile == nullptr) {
         return {};
     }
-    std::wstring summary = std::to_wstring(profile->width) + L"x" + std::to_wstring(profile->height) + L"  ·  " +
-                           std::to_wstring(profile->fps) + L" fps  ·  " +
-                           std::to_wstring(profile->bitrateKbps / 1000) + L" Mbps";
-    if (profile->enableYuv444) {
-        summary += L"  ·  Sharp text";
-    }
-    return summary;
+    return widen(core::formatQualitySummary(*profile, app_.state.config.displayMode));
 }
 
 void ComputersView::onPaint(HDC dc, const RECT& client) {
@@ -482,18 +525,26 @@ void ComputersView::onPaint(HDC dc, const RECT& client) {
             fillRoundedRect(dc, card, S(10), pal.panel, isConnected ? pal.success : pal.border, 1);
 
             const int textLeft = card.left + S(16);
-            const int textRight = card.right - S(368);
+            const int textRight = card.right - S(316);
             const std::wstring badge = isConnected ? L"  ·  Connected"
                                        : pc.paired ? L"  ·  Paired"
-                                                   : L"  ·  Not paired yet";
+                                                   : L"  ·  Pair to connect";
             drawTextLine(dc, widen(pc.name) + badge,
                          RECT{textLeft, top + S(12), textRight, top + S(36)},
                          pal.text, app_.fonts.get(FontRole::BodyBold),
                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-            const std::wstring lastUsed =
-                pc.lastUsed.empty() ? L"Never connected" : (L"Last used: " + widen(pc.lastUsed));
-            drawTextLine(dc, widen(pc.address) + L"   ·   " + lastUsed,
+            std::wstring subLine;
+            if (app_.session.running && !isConnected && pc.paired) {
+                subLine = widen(pc.address) + L"   ·   Disconnect from " + widen(app_.session.computerName) + L" first";
+            } else if (!pc.paired) {
+                subLine = widen(pc.address) + L"   ·   Not paired yet";
+            } else {
+                const std::wstring lastUsed =
+                    pc.lastUsed.empty() ? L"Never connected" : (L"Last used: " + widen(pc.lastUsed));
+                subLine = widen(pc.address) + L"   ·   " + lastUsed;
+            }
+            drawTextLine(dc, subLine,
                          RECT{textLeft, top + S(38), textRight, top + S(58)},
                          pal.textMuted, app_.fonts.get(FontRole::Small),
                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -782,6 +833,16 @@ void ComputersView::startConnection(const core::SavedComputer& pc) {
     app_.notifySessionChanged();
 }
 
+void ComputersView::stopConnection() {
+    if (app_.uiTestMode || !app_.session.running) {
+        return;
+    }
+    app_.session.client.stop();
+    infoMessage_ = L"Disconnecting...";
+    errorMessage_.clear();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 void ComputersView::selectQualityProfile(std::string_view profileId) {
     auto& profiles = app_.state.config.profiles;
     if (profileId == core::kCustomProfileId && profiles.find(core::kCustomProfileId) == nullptr) {
@@ -931,7 +992,11 @@ bool ComputersView::onCommand(int id, int notifyCode, HWND) {
 
     if (id >= kIdCompCardConnectBase && id < kIdCompCardConnectBase + kMaxVisibleCards) {
         if (const core::SavedComputer* pc = cardTarget(kIdCompCardConnectBase); pc != nullptr) {
-            startConnection(*pc);
+            if (app_.session.running && app_.session.computerId == pc->id) {
+                stopConnection();
+            } else if (!app_.session.running && pc->paired) {
+                startConnection(*pc);
+            }
         }
         return true;
     }

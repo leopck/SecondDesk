@@ -77,7 +77,10 @@ void renderTree(HWND root, HWND current, HDC dc, int rootWidth, int rootHeight) 
     }
 }
 
-bool captureClientToPng(HWND hwnd, const std::wstring& path, std::string& error) {
+bool captureClientToPng(HWND hwnd,
+                        const std::wstring& path,
+                        std::vector<core::UiTextFitCheck>& outLabelChecks,
+                        std::string& error) {
     RECT client{};
     GetClientRect(hwnd, &client);
     const int width = static_cast<int>(client.right - client.left);
@@ -110,7 +113,9 @@ bool captureClientToPng(HWND hwnd, const std::wstring& path, std::string& error)
     }
 
     HGDIOBJ oldBmp = SelectObject(memDc, dib);
+    setTextFitAuditSink(&outLabelChecks);
     renderTree(hwnd, hwnd, memDc, width, height);
+    setTextFitAuditSink(nullptr);
     GdiFlush();
 
     const int stride = ((width * 3) + 3) & ~3;
@@ -143,7 +148,10 @@ bool captureClientToPng(HWND hwnd, const std::wstring& path, std::string& error)
     return true;
 }
 
-std::vector<core::UiControlBox> collectDirectChildBoxes(HWND parent, std::vector<std::string>& a11yIssues) {
+std::vector<core::UiControlBox> collectDirectChildBoxes(HWND parent,
+                                                        UINT dpi,
+                                                        std::vector<std::string>& a11yIssues,
+                                                        std::vector<core::UiTextFitCheck>& buttonFitChecks) {
     std::vector<core::UiControlBox> boxes;
     for (HWND child = GetWindow(parent, GW_CHILD); child != nullptr;
          child = GetWindow(child, GW_HWNDNEXT)) {
@@ -162,8 +170,14 @@ std::vector<core::UiControlBox> collectDirectChildBoxes(HWND parent, std::vector
         wchar_t clsBuf[64] = {};
         GetClassNameW(child, clsBuf, 64);
         const std::string cls = narrow(clsBuf);
-        if (cls == "BUTTON" && text.empty()) {
-            a11yIssues.push_back("Visible button has empty accessible text (id=" + std::to_string(id) + ")");
+        if (cls == "BUTTON") {
+            if (text.empty()) {
+                a11yIssues.push_back("Visible button has empty accessible text (id=" + std::to_string(id) + ")");
+            } else {
+                core::UiTextFitCheck fit;
+                measureButtonTextFit(child, dpi, fit);
+                buttonFitChecks.push_back(std::move(fit));
+            }
         }
         core::UiControlBox box;
         box.id = id;
@@ -175,17 +189,22 @@ std::vector<core::UiControlBox> collectDirectChildBoxes(HWND parent, std::vector
     return boxes;
 }
 
-void auditContainer(HWND parent, const std::string& label, std::vector<std::string>& failures) {
+void auditContainer(HWND parent, UINT dpi, const std::string& label, std::vector<std::string>& failures) {
     RECT rc{};
     GetClientRect(parent, &rc);
     const core::UiRect container{rc.left, rc.top, rc.right, rc.bottom};
     std::vector<std::string> a11y;
-    const auto boxes = collectDirectChildBoxes(parent, a11y);
+    std::vector<core::UiTextFitCheck> buttonFits;
+    const auto boxes = collectDirectChildBoxes(parent, dpi, a11y, buttonFits);
     for (const std::string& issue : a11y) {
         failures.push_back("[" + label + "] " + issue);
     }
     const auto layoutIssues = core::checkControlLayout(container, boxes);
     for (const core::UiLayoutIssue& issue : layoutIssues) {
+        failures.push_back("[" + label + "] " + issue.description);
+    }
+    const auto fitIssues = core::checkTextFit(buttonFits);
+    for (const core::UiLayoutIssue& issue : fitIssues) {
         failures.push_back("[" + label + "] " + issue.description);
     }
 }
@@ -253,21 +272,26 @@ int executeUiTestSuite(const UiTestCallbacks& cb, const std::wstring& outputDir)
                 const std::string fullTag =
                     subTabs > 1 ? (tag + "_" + narrow(view->subTabNameForTest(sub))) : tag;
 
-                auditContainer(cb.mainHwnd, fullTag + "/main", failures);
-                auditContainer(view->hwnd(), fullTag + "/view", failures);
+                auditContainer(cb.mainHwnd, combo.dpi, fullTag + "/main", failures);
+                auditContainer(view->hwnd(), combo.dpi, fullTag + "/view", failures);
 
-                // Save PNG for every main place (and Settings sub-tabs on dark/light 100%/150%).
+                // Save PNG and audit every painted label's text fit in the same pass.
                 const std::wstring fileName =
                     (sub == 0 ? (std::wstring(placeNames[place]) + L"_" + combo.themeName + L"_" +
                                  std::to_wstring(combo.scalePct) + L"pct.png")
                               : (std::wstring(placeNames[place]) + L"_" + view->subTabNameForTest(sub) +
                                  L"_" + combo.themeName + L"_" + std::to_wstring(combo.scalePct) + L"pct.png"));
                 const std::wstring pngPath = joinPath(outputDir, fileName);
+                std::vector<core::UiTextFitCheck> labelChecks;
                 std::string pngError;
-                if (!captureClientToPng(cb.mainHwnd, pngPath, pngError)) {
+                if (!captureClientToPng(cb.mainHwnd, pngPath, labelChecks, pngError)) {
                     failures.push_back("[" + fullTag + "] " + pngError);
                 } else {
                     savedFiles.push_back(narrow(fileName));
+                }
+                const auto labelFitIssues = core::checkTextFit(labelChecks);
+                for (const core::UiLayoutIssue& issue : labelFitIssues) {
+                    failures.push_back("[" + fullTag + "/paint] " + issue.description);
                 }
             }
             if (subTabs > 1) {

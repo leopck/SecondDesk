@@ -153,31 +153,43 @@ SettingsView::Layout SettingsView::computeLayout(const RECT& client) const {
     const int right = std::max(pad + S(680), static_cast<int>(client.right) - pad);
 
     Layout l{};
-    l.heading = RECT{pad, S(14), right, S(44)};
+    l.heading = RECT{pad, S(14), right, S(42)};
 
-    const int tabY = S(50);
+    const int tabY = S(54);
     const int tabH = S(32);
-    const int tabWidths[kTabCount] = {S(108), S(92), S(132), S(150)};
     int tx = pad;
     for (int i = 0; i < kTabCount; ++i) {
-        l.tabs[static_cast<std::size_t>(i)] = RECT{tx, tabY, tx + tabWidths[i], tabY + tabH};
-        tx += tabWidths[i] + S(8);
+        const int tw = measureButtonWidth(tabBtns_[static_cast<std::size_t>(i)], dpi, 84);
+        l.tabs[static_cast<std::size_t>(i)] = RECT{tx, tabY, tx + tw, tabY + tabH};
+        tx += tw + S(8);
     }
 
     // Sub-tab 0: Shortcuts
-    const int presetY = S(98);
+    const int presetY = S(100);
+    const int presetSimpleW = measureButtonWidth(presetSimpleBtn_, dpi, 132);
+    const int presetClassicW = measureButtonWidth(presetClassicBtn_, dpi, 162);
+    const int presetAltW = measureButtonWidth(presetAltBtn_, dpi, 96);
     l.presetLabel = RECT{pad, presetY, pad + S(56), presetY + S(32)};
-    l.presetSimple = RECT{l.presetLabel.right + S(8), presetY, l.presetLabel.right + S(8) + S(154), presetY + S(32)};
-    l.presetClassic = RECT{l.presetSimple.right + S(8), presetY, l.presetSimple.right + S(8) + S(188), presetY + S(32)};
-    l.presetAlt = RECT{l.presetClassic.right + S(8), presetY, l.presetClassic.right + S(8) + S(112), presetY + S(32)};
+    l.presetSimple = RECT{l.presetLabel.right + S(8), presetY, l.presetLabel.right + S(8) + presetSimpleW,
+                          presetY + S(32)};
+    l.presetClassic = RECT{l.presetSimple.right + S(8), presetY, l.presetSimple.right + S(8) + presetClassicW,
+                           presetY + S(32)};
+    l.presetAlt = RECT{l.presetClassic.right + S(8), presetY, l.presetClassic.right + S(8) + presetAltW,
+                       presetY + S(32)};
 
     const int colGap = S(16);
     const int colW = (right - pad - colGap) / 2;
     const int gridTop = S(146);
     const int rowH = S(54);
     const int rowGap = S(6);
-    const int clearW = S(54);
-    const int keyBtnW = S(124);
+
+    int clearW = S(54);
+    int keyBtnW = S(116);
+    for (std::size_t i = 0; i < core::kHotkeyActionCount; ++i) {
+        clearW = std::max(clearW, measureButtonWidth(hotkeyClearBtns_[i], dpi, 52));
+        keyBtnW = std::max(keyBtnW, measureButtonWidth(hotkeyBtns_[i], dpi, 114));
+    }
+    keyBtnW = std::min(keyBtnW, S(156));
 
     for (std::size_t i = 0; i < core::kHotkeyActionCount; ++i) {
         const int col = static_cast<int>(i / 6);
@@ -189,17 +201,20 @@ SettingsView::Layout SettingsView::computeLayout(const RECT& client) const {
         const int clearLeft = cx + colW - clearW - S(8);
         const int keyLeft = clearLeft - S(6) - keyBtnW;
 
-        l.hotkeyLabel[i] = RECT{cx + S(10), cy + S(8), keyLeft - S(8), cy + rowH - S(8)};
+        l.hotkeyLabel[i] = RECT{cx + S(10), cy + S(4), keyLeft - S(8), cy + rowH - S(4)};
         l.hotkeyBtn[i] = RECT{keyLeft, btnTop, keyLeft + keyBtnW, btnBottom};
         l.hotkeyClear[i] = RECT{clearLeft, btnTop, clearLeft + clearW, btnBottom};
     }
     l.hotkeyBanner = RECT{pad, gridTop + 6 * (rowH + rowGap) + S(10), right, S(616)};
 
     // Sub-tab 1: Quality
-    const int qTop = S(98);
-    l.qualWork = RECT{pad, qTop, pad + S(96), qTop + S(32)};
-    l.qualGame = RECT{l.qualWork.right + S(8), qTop, l.qualWork.right + S(8) + S(96), qTop + S(32)};
-    l.qualCustom = RECT{l.qualGame.right + S(8), qTop, l.qualGame.right + S(8) + S(100), qTop + S(32)};
+    const int qTop = S(100);
+    const int qualWorkW = measureButtonWidth(qualWorkBtn_, dpi, 76);
+    const int qualGameW = measureButtonWidth(qualGameBtn_, dpi, 76);
+    const int qualCustomW = measureButtonWidth(qualCustomBtn_, dpi, 84);
+    l.qualWork = RECT{pad, qTop, pad + qualWorkW, qTop + S(32)};
+    l.qualGame = RECT{l.qualWork.right + S(8), qTop, l.qualWork.right + S(8) + qualGameW, qTop + S(32)};
+    l.qualCustom = RECT{l.qualGame.right + S(8), qTop, l.qualGame.right + S(8) + qualCustomW, qTop + S(32)};
 
     l.qualCard = RECT{pad, S(144), right, S(506)};
     const int qx = l.qualCard.left + S(18);
@@ -222,51 +237,68 @@ SettingsView::Layout SettingsView::computeLayout(const RECT& client) const {
         l.qualFlags[static_cast<std::size_t>(i)] = RECT{fx, fy, fx + flagW, fy + flagH};
     }
 
-    l.qualSave = RECT{qx, S(454), qx + S(144), S(488)};
-    l.qualReset = RECT{l.qualSave.right + S(10), S(454), l.qualSave.right + S(10) + S(144), S(488)};
+    const int qualSaveW = measureButtonWidth(qualSaveBtn_, dpi, 128);
+    const int qualResetW = measureButtonWidth(qualResetBtn_, dpi, 128);
+    l.qualSave = RECT{qx, S(454), qx + qualSaveW, S(488)};
+    l.qualReset = RECT{l.qualSave.right + S(10), S(454), l.qualSave.right + S(10) + qualResetW, S(488)};
     l.qualBanner = RECT{pad, S(520), right, S(580)};
 
     // Sub-tab 2: Shared folder
     l.folderCard = RECT{pad, S(102), right, S(220)};
-    l.folderOpen = RECT{right - S(136), S(162), right - S(16), S(194)};
-    l.folderBrowse = RECT{l.folderOpen.left - S(146), S(162), l.folderOpen.left - S(10), S(194)};
+    const int folderOpenW = measureButtonWidth(folderOpenBtn_, dpi, 112);
+    const int folderBrowseW = measureButtonWidth(folderBrowseBtn_, dpi, 130);
+    l.folderOpen = RECT{right - S(16) - folderOpenW, S(162), right - S(16), S(194)};
+    l.folderBrowse = RECT{l.folderOpen.left - S(10) - folderBrowseW, S(162), l.folderOpen.left - S(10), S(194)};
     l.folderEdit = RECT{pad + S(16), S(162), l.folderBrowse.left - S(10), S(194)};
-    l.folderHelpCard = RECT{pad, S(236), right, S(450)};
+    l.folderHelpCard = RECT{pad, S(236), right, S(464)};
 
     // Sub-tab 3: About & Licenses
     l.aboutCard = RECT{pad, S(102), right, S(314)};
     const int abY = S(264);
-    l.openLicense = RECT{pad + S(16), abY, pad + S(16) + S(146), abY + S(34)};
-    l.openCredits = RECT{l.openLicense.right + S(10), abY, l.openLicense.right + S(10) + S(146), abY + S(34)};
-    l.openDrivers = RECT{l.openCredits.right + S(10), abY, l.openCredits.right + S(10) + S(158), abY + S(34)};
-    l.openCurtain = RECT{l.openDrivers.right + S(10), abY, l.openDrivers.right + S(10) + S(158), abY + S(34)};
+    const int licW = measureButtonWidth(openLicenseBtn_, dpi, 124);
+    const int credW = measureButtonWidth(openCreditsBtn_, dpi, 124);
+    const int drvW = measureButtonWidth(openDriversBtn_, dpi, 144);
+    const int curtW = measureButtonWidth(openCurtainBtn_, dpi, 144);
+    l.openLicense = RECT{pad + S(16), abY, pad + S(16) + licW, abY + S(34)};
+    l.openCredits = RECT{l.openLicense.right + S(10), abY, l.openLicense.right + S(10) + credW, abY + S(34)};
+    l.openDrivers = RECT{l.openCredits.right + S(10), abY, l.openCredits.right + S(10) + drvW, abY + S(34)};
+    l.openCurtain = RECT{l.openDrivers.right + S(10), abY, l.openDrivers.right + S(10) + curtW, abY + S(34)};
 
     l.advancedCard = RECT{pad, S(330), right, S(486)};
-    l.clientBrowse = RECT{right - S(136), S(416), right - S(16), S(448)};
+    const int browseW = measureButtonWidth(clientBrowseBtn_, dpi, 108);
+    l.clientBrowse = RECT{right - S(16) - browseW, S(416), right - S(16), S(448)};
     l.clientEdit = RECT{pad + S(16), S(416), l.clientBrowse.left - S(10), S(448)};
 
     return l;
 }
 
 void SettingsView::onCreate() {
-    tabBtns_[kTabShortcuts] = createButton(hwnd_, kIdSetTabShortcuts, L"Shortcuts", ButtonKind::Pill, true);
-    tabBtns_[kTabQuality] = createButton(hwnd_, kIdSetTabQuality, L"Quality", ButtonKind::Pill, true);
-    tabBtns_[kTabFolder] = createButton(hwnd_, kIdSetTabFolder, L"Shared folder", ButtonKind::Pill, true);
-    tabBtns_[kTabAbout] = createButton(hwnd_, kIdSetTabAbout, L"About & Licenses", ButtonKind::Pill, true);
+    tabBtns_[kTabShortcuts] =
+        createButton(hwnd_, kIdSetTabShortcuts, L"Shortcuts", ButtonKind::Pill, true, SurfaceBg::Page);
+    tabBtns_[kTabQuality] =
+        createButton(hwnd_, kIdSetTabQuality, L"Quality", ButtonKind::Pill, true, SurfaceBg::Page);
+    tabBtns_[kTabFolder] =
+        createButton(hwnd_, kIdSetTabFolder, L"Shared folder", ButtonKind::Pill, true, SurfaceBg::Page);
+    tabBtns_[kTabAbout] =
+        createButton(hwnd_, kIdSetTabAbout, L"About & Licenses", ButtonKind::Pill, true, SurfaceBg::Page);
 
-    presetSimpleBtn_ = createButton(hwnd_, kIdSetPresetSimple, L"Simple (Ctrl+Alt)", ButtonKind::Pill, true);
-    presetClassicBtn_ = createButton(hwnd_, kIdSetPresetClassic, L"Classic (Ctrl+Alt+Shift)", ButtonKind::Pill, true);
-    presetAltBtn_ = createButton(hwnd_, kIdSetPresetAlt, L"Alt + Key", ButtonKind::Pill, true);
+    presetSimpleBtn_ =
+        createButton(hwnd_, kIdSetPresetSimple, L"Simple (Ctrl+Alt)", ButtonKind::Pill, true, SurfaceBg::Page);
+    presetClassicBtn_ =
+        createButton(hwnd_, kIdSetPresetClassic, L"Classic (Ctrl+Alt+Shift)", ButtonKind::Pill, true, SurfaceBg::Page);
+    presetAltBtn_ =
+        createButton(hwnd_, kIdSetPresetAlt, L"Single key (Alt)", ButtonKind::Pill, true, SurfaceBg::Page);
 
     for (std::size_t i = 0; i < core::kHotkeyActionCount; ++i) {
-        hotkeyBtns_[i] = createButton(hwnd_, kIdSetHotkeyBtnBase + static_cast<int>(i), L"Off", ButtonKind::KeyRecord);
-        hotkeyClearBtns_[i] =
-            createButton(hwnd_, kIdSetHotkeyClearBase + static_cast<int>(i), L"Clear", ButtonKind::Ghost);
+        hotkeyBtns_[i] = createButton(hwnd_, kIdSetHotkeyBtnBase + static_cast<int>(i), L"Off",
+                                      ButtonKind::KeyRecord, false, SurfaceBg::Panel);
+        hotkeyClearBtns_[i] = createButton(hwnd_, kIdSetHotkeyClearBase + static_cast<int>(i), L"Clear",
+                                           ButtonKind::Ghost, false, SurfaceBg::Panel);
     }
 
-    qualWorkBtn_ = createButton(hwnd_, kIdSetQualWork, L"Work", ButtonKind::Pill, true);
-    qualGameBtn_ = createButton(hwnd_, kIdSetQualGame, L"Game", ButtonKind::Pill, true);
-    qualCustomBtn_ = createButton(hwnd_, kIdSetQualCustom, L"Custom", ButtonKind::Pill, true);
+    qualWorkBtn_ = createButton(hwnd_, kIdSetQualWork, L"Work", ButtonKind::Pill, true, SurfaceBg::Page);
+    qualGameBtn_ = createButton(hwnd_, kIdSetQualGame, L"Game", ButtonKind::Pill, true, SurfaceBg::Page);
+    qualCustomBtn_ = createButton(hwnd_, kIdSetQualCustom, L"Custom", ButtonKind::Pill, true, SurfaceBg::Page);
 
     HFONT bodyFont = app_.fonts.get(FontRole::Body);
     widthEdit_ = createEdit(hwnd_, kIdSetWidthEdit, bodyFont);
@@ -277,8 +309,8 @@ void SettingsView::onCreate() {
     static const wchar_t* kFlagLabels[6] = {
         L"Sharp text (4:4:4 color)",
         L"HDR video",
-        L"Smooth scrolling (V-Sync)",
-        L"Low-latency frame pacing",
+        L"V-Sync (prevents screen tearing)",
+        L"Frame pacing (smooths micro-stutter)",
         L"Share clipboard",
         L"Game optimizations",
     };
@@ -437,6 +469,7 @@ void SettingsView::syncAllControls() {
 }
 
 void SettingsView::onLayout(const RECT& client) {
+    syncAllControls();
     const Layout l = computeLayout(client);
     for (int i = 0; i < kTabCount; ++i) {
         moveControl(tabBtns_[static_cast<std::size_t>(i)], l.tabs[static_cast<std::size_t>(i)]);
@@ -473,8 +506,6 @@ void SettingsView::onLayout(const RECT& client) {
     moveControl(openCurtainBtn_, l.openCurtain);
     moveControl(clientEdit_, l.clientEdit);
     moveControl(clientBrowseBtn_, l.clientBrowse);
-
-    syncAllControls();
 }
 
 void SettingsView::onPaint(HDC dc, const RECT& client) {
@@ -492,13 +523,12 @@ void SettingsView::onPaint(HDC dc, const RECT& client) {
 
         for (std::size_t i = 0; i < core::kHotkeyActionCount; ++i) {
             const core::HotkeyAction action = static_cast<core::HotkeyAction>(i);
-            const RECT rowBox{l.hotkeyLabel[i].left - S(10), l.hotkeyLabel[i].top - S(8),
-                              l.hotkeyClear[i].right + S(8), l.hotkeyLabel[i].bottom + S(8)};
+            const RECT rowBox{l.hotkeyLabel[i].left - S(10), l.hotkeyLabel[i].top - S(4),
+                              l.hotkeyClear[i].right + S(8), l.hotkeyLabel[i].bottom + S(4)};
             const bool recordingThis = recordingAction_.has_value() && *recordingAction_ == action;
             fillRoundedRect(dc, rowBox, S(8), pal.panel, recordingThis ? pal.accent : pal.border, 1);
-            drawTextLine(dc, widen(core::hotkeyActionDisplayName(action)), l.hotkeyLabel[i], pal.text,
-                         app_.fonts.get(FontRole::Small),
-                         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            drawWrappedTextInRect(dc, widen(core::hotkeyActionDisplayName(action)), l.hotkeyLabel[i], pal.text,
+                                  app_.fonts.get(FontRole::Small), true);
         }
 
         const auto conflicts = app_.state.config.hotkeys.findConflicts();
@@ -519,16 +549,16 @@ void SettingsView::onPaint(HDC dc, const RECT& client) {
     } else if (activeTab_ == kTabQuality) {
         fillRoundedRect(dc, l.qualCard, S(10), pal.panel, pal.border, 1);
         drawTextLine(dc, L"Width (pixels)",
-                     RECT{l.widthEdit.left, l.widthEdit.top - S(20), l.widthEdit.right, l.widthEdit.top - S(2)},
+                     RECT{l.widthEdit.left, l.widthEdit.top - S(24), l.widthEdit.right, l.widthEdit.top - S(2)},
                      pal.textMuted, app_.fonts.get(FontRole::SmallBold), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         drawTextLine(dc, L"Height (pixels)",
-                     RECT{l.heightEdit.left, l.heightEdit.top - S(20), l.heightEdit.right, l.heightEdit.top - S(2)},
+                     RECT{l.heightEdit.left, l.heightEdit.top - S(24), l.heightEdit.right, l.heightEdit.top - S(2)},
                      pal.textMuted, app_.fonts.get(FontRole::SmallBold), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         drawTextLine(dc, L"Frames per second",
-                     RECT{l.fpsEdit.left, l.fpsEdit.top - S(20), l.fpsEdit.right, l.fpsEdit.top - S(2)},
+                     RECT{l.fpsEdit.left, l.fpsEdit.top - S(24), l.fpsEdit.right, l.fpsEdit.top - S(2)},
                      pal.textMuted, app_.fonts.get(FontRole::SmallBold), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         drawTextLine(dc, L"Bitrate (kbps)",
-                     RECT{l.bitrateEdit.left, l.bitrateEdit.top - S(20), l.bitrateEdit.right, l.bitrateEdit.top - S(2)},
+                     RECT{l.bitrateEdit.left, l.bitrateEdit.top - S(24), l.bitrateEdit.right, l.bitrateEdit.top - S(2)},
                      pal.textMuted, app_.fonts.get(FontRole::SmallBold), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
         if (!qualityStatus_.empty()) {
@@ -548,7 +578,7 @@ void SettingsView::onPaint(HDC dc, const RECT& client) {
                      pal.text, app_.fonts.get(FontRole::BodyBold), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         drawTextLine(dc, L"Files inside this folder's 'share' subfolder are available when Shared folder is on.",
                      RECT{l.folderCard.left + S(16), l.folderCard.top + S(38), l.folderCard.right - S(16),
-                          l.folderCard.top + S(56)},
+                          l.folderCard.top + S(58)},
                      pal.textMuted, app_.fonts.get(FontRole::Small),
                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
@@ -563,9 +593,10 @@ void SettingsView::onPaint(HDC dc, const RECT& client) {
             L"3. Paste and run that command in a Command Prompt on the remote PC to mount it as drive Z:.\n\n"
             L"Note: Windows requires BasicAuthLevel=2 to mount local HTTP folders. You can enable this "
             L"option safely in the SecondDesk installer on the remote PC (uninstalling restores the old value).";
-        drawWrappedText(dc, helpText, l.folderHelpCard.left + S(16), l.folderHelpCard.top + S(48),
-                        l.folderHelpCard.right - l.folderHelpCard.left - S(32), pal.textMuted,
-                        app_.fonts.get(FontRole::Body));
+        drawWrappedTextInRect(dc, helpText,
+                              RECT{l.folderHelpCard.left + S(16), l.folderHelpCard.top + S(48),
+                                   l.folderHelpCard.right - S(16), l.folderHelpCard.bottom - S(12)},
+                              pal.textMuted, app_.fonts.get(FontRole::Body), false);
 
         if (!folderStatus_.empty()) {
             drawTextLine(dc, folderStatus_,
@@ -585,8 +616,9 @@ void SettingsView::onPaint(HDC dc, const RECT& client) {
             L"It packages thin forks of Moonlight (streaming client) and Sunshine (host service), "
             L"and is not affiliated with or endorsed by LizardByte or the Moonlight Game Streaming Project.\n"
             L"Corresponding source: https://github.com/leopck/SecondDesk";
-        drawWrappedText(dc, aboutBody, ax, l.aboutCard.top + S(52), ar - ax, pal.textMuted,
-                        app_.fonts.get(FontRole::Body));
+        drawWrappedTextInRect(dc, aboutBody,
+                              RECT{ax, l.aboutCard.top + S(52), ar, l.openLicense.top - S(12)},
+                              pal.textMuted, app_.fonts.get(FontRole::Body), false);
 
         fillRoundedRect(dc, l.advancedCard, S(10), pal.panel, aboutStatusIsError_ ? pal.danger : pal.border, 1);
         drawTextLine(dc, L"Advanced",

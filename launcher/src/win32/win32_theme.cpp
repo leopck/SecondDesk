@@ -1,7 +1,10 @@
 #include "win32/win32_theme.h"
 
+#include "win32/win32_util.h"
+
 #include <dwmapi.h>
 
+#include <algorithm>
 #include <cstring>
 #include <map>
 
@@ -9,6 +12,7 @@ namespace seconddesk::win32 {
 namespace {
 
 bool g_darkTheme = true;
+std::vector<core::UiTextFitCheck>* g_textFitSink = nullptr;
 
 HFONT createFont(const wchar_t* face, int pixelHeight, int weight) {
     return CreateFontW(-pixelHeight, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
@@ -268,15 +272,74 @@ void fillRoundedRect(HDC dc, const RECT& rect, int radius, COLORREF fill, COLORR
     }
 }
 
+void setTextFitAuditSink(std::vector<core::UiTextFitCheck>* sink) {
+    g_textFitSink = sink;
+}
+
 void drawTextLine(HDC dc, const std::wstring& text, const RECT& rect, COLORREF color, HFONT font, UINT format) {
     if (dc == nullptr || text.empty() || font == nullptr) {
         return;
     }
-    RECT bounds = rect;
     HGDIOBJ oldFont = SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, color);
+    if (g_textFitSink != nullptr) {
+        RECT measured{0, 0, 0, 0};
+        DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &measured,
+                  DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        core::UiTextFitCheck item;
+        item.kind = "label";
+        item.text = narrow(text);
+        item.measuredWidth = static_cast<int>(measured.right - measured.left);
+        item.measuredHeight = static_cast<int>(measured.bottom - measured.top);
+        item.availableWidth = static_cast<int>(rect.right - rect.left);
+        item.availableHeight = static_cast<int>(rect.bottom - rect.top);
+        g_textFitSink->push_back(std::move(item));
+    }
+    RECT bounds = rect;
     DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &bounds, format | DT_NOPREFIX);
+    SelectObject(dc, oldFont);
+}
+
+void drawWrappedTextInRect(HDC dc,
+                           const std::wstring& text,
+                           const RECT& rect,
+                           COLORREF color,
+                           HFONT font,
+                           bool verticalCenter) {
+    if (dc == nullptr || text.empty() || font == nullptr || rect.right <= rect.left || rect.bottom <= rect.top) {
+        return;
+    }
+    const int availW = static_cast<int>(rect.right - rect.left);
+    const int availH = static_cast<int>(rect.bottom - rect.top);
+    HGDIOBJ oldFont = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, color);
+
+    RECT measured{0, 0, availW, 0};
+    DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &measured,
+              DT_LEFT | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
+    const int measuredW = static_cast<int>(measured.right - measured.left);
+    const int measuredH = static_cast<int>(measured.bottom - measured.top);
+
+    if (g_textFitSink != nullptr) {
+        core::UiTextFitCheck item;
+        item.kind = "label";
+        item.text = narrow(text);
+        item.measuredWidth = measuredW;
+        item.measuredHeight = measuredH;
+        item.availableWidth = availW;
+        item.availableHeight = availH;
+        g_textFitSink->push_back(std::move(item));
+    }
+
+    RECT drawRect = rect;
+    if (verticalCenter && measuredH < availH) {
+        drawRect.top = rect.top + (availH - measuredH) / 2;
+        drawRect.bottom = drawRect.top + measuredH;
+    }
+    DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &drawRect,
+              DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
     SelectObject(dc, oldFont);
 }
 

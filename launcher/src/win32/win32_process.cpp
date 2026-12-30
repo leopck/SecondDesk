@@ -283,6 +283,13 @@ bool StreamProcessRunner::start(const std::wstring& executable,
     return true;
 }
 
+void StreamProcessRunner::stop() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (process_ != nullptr) {
+        TerminateProcess(process_, 0);
+    }
+}
+
 void StreamProcessRunner::detachAndStopWatching() {
     stopWatching_.store(true);
     {

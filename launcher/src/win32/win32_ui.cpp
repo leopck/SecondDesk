@@ -19,6 +19,7 @@ constexpr UINT_PTR kButtonSubclassId = 1;
 
 struct OwnerButtonData {
     ButtonKind kind = ButtonKind::Secondary;
+    SurfaceBg surface = SurfaceBg::Panel;
     bool checkable = false;
     bool checked = false;
     bool hot = false;
@@ -26,6 +27,58 @@ struct OwnerButtonData {
     HFONT font = nullptr;
     UINT fontDpi = 0;
 };
+
+COLORREF resolveSurface(SurfaceBg surface, const ThemePalette& pal) {
+    switch (surface) {
+        case SurfaceBg::Page:
+            return pal.background;
+        case SurfaceBg::Panel:
+            return pal.panel;
+        case SurfaceBg::Sidebar:
+            return pal.sidebar;
+        case SurfaceBg::AccentSoft:
+            return pal.accentSoft;
+    }
+    return pal.panel;
+}
+
+RECT computeButtonTextRect(const RECT& rc, ButtonKind kind, UINT dpi) {
+    RECT textRect = rc;
+    switch (kind) {
+        case ButtonKind::Switch:
+            // trackLeft (10) + trackW (34) + gap (10) = 54 left; 10 right.
+            textRect.left = rc.left + scale(54, dpi);
+            textRect.right = rc.right - scale(10, dpi);
+            break;
+        case ButtonKind::Checkbox:
+            // boxLeft (6) + box (18) + gap (10) = 34 left; 8 right.
+            textRect.left = rc.left + scale(34, dpi);
+            textRect.right = rc.right - scale(8, dpi);
+            break;
+        case ButtonKind::Nav:
+            textRect.left = rc.left + scale(18, dpi);
+            textRect.right = rc.right - scale(8, dpi);
+            break;
+        default:
+            textRect.left = rc.left + scale(10, dpi);
+            textRect.right = rc.right - scale(10, dpi);
+            break;
+    }
+    return textRect;
+}
+
+int buttonChromeWidth(ButtonKind kind, UINT dpi) {
+    switch (kind) {
+        case ButtonKind::Switch:
+            return scale(54 + 10, dpi);
+        case ButtonKind::Checkbox:
+            return scale(34 + 8, dpi);
+        case ButtonKind::Nav:
+            return scale(18 + 8, dpi);
+        default:
+            return scale(24, dpi);
+    }
+}
 
 LRESULT CALLBACK ownerButtonSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                                          UINT_PTR subclassId, DWORD_PTR refData) {
@@ -247,7 +300,12 @@ void showControl(HWND control, bool visible) {
     }
 }
 
-HWND createButton(HWND parent, int id, const std::wstring& text, ButtonKind kind, bool checkable) {
+HWND createButton(HWND parent,
+                  int id,
+                  const std::wstring& text,
+                  ButtonKind kind,
+                  bool checkable,
+                  SurfaceBg surface) {
     const DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW;
     HWND button = CreateWindowExW(0, L"BUTTON", text.c_str(), style, 0, 0, 100, 32, parent,
                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
@@ -257,6 +315,7 @@ HWND createButton(HWND parent, int id, const std::wstring& text, ButtonKind kind
     }
     auto* data = new OwnerButtonData();
     data->kind = kind;
+    data->surface = (kind == ButtonKind::Nav) ? SurfaceBg::Sidebar : surface;
     data->checkable = checkable;
     SetWindowSubclass(button, ownerButtonSubclassProc, kButtonSubclassId, reinterpret_cast<DWORD_PTR>(data));
     return button;
@@ -287,8 +346,74 @@ void setButtonText(HWND button, const std::wstring& text) {
 void setButtonKind(HWND button, ButtonKind kind) {
     if (auto* data = fetchButtonData(button); data != nullptr && data->kind != kind) {
         data->kind = kind;
+        data->fontDpi = 0;  // re-create font if kind changes font metrics
         InvalidateRect(button, nullptr, FALSE);
     }
+}
+
+void setButtonSurface(HWND button, SurfaceBg surface) {
+    if (auto* data = fetchButtonData(button); data != nullptr && data->surface != surface) {
+        data->surface = surface;
+        InvalidateRect(button, nullptr, FALSE);
+    }
+}
+
+int measureButtonWidth(HWND button, UINT dpi, int minLogicalWidth) {
+    const int minPx = scale(minLogicalWidth, dpi);
+    OwnerButtonData* data = fetchButtonData(button);
+    if (data == nullptr) {
+        return std::max(minPx, scale(80, dpi));
+    }
+    ensureButtonFont(*data, dpi);
+    const std::wstring text = getEditText(button);
+    int textW = 0;
+    if (!text.empty()) {
+        HDC dc = GetDC(button);
+        if (dc != nullptr) {
+            HGDIOBJ oldFont = SelectObject(dc, data->font);
+            RECT r{0, 0, 0, 0};
+            DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &r,
+                      DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            textW = static_cast<int>(r.right - r.left);
+            SelectObject(dc, oldFont);
+            ReleaseDC(button, dc);
+        }
+    }
+    const int needed = textW + buttonChromeWidth(data->kind, dpi) + scale(10, dpi);
+    return std::max(minPx, needed);
+}
+
+bool measureButtonTextFit(HWND button, UINT dpi, core::UiTextFitCheck& out) {
+    OwnerButtonData* data = fetchButtonData(button);
+    if (data == nullptr) {
+        return true;
+    }
+    ensureButtonFont(*data, dpi);
+    RECT rc{};
+    GetClientRect(button, &rc);
+    const RECT textRect = computeButtonTextRect(rc, data->kind, dpi);
+    const std::wstring text = getEditText(button);
+    out.kind = "button";
+    out.text = narrow(text);
+    out.availableWidth = std::max(0, static_cast<int>(textRect.right - textRect.left));
+    out.availableHeight = std::max(0, static_cast<int>(textRect.bottom - textRect.top));
+    out.measuredWidth = 0;
+    out.measuredHeight = 0;
+    if (text.empty()) {
+        return true;
+    }
+    HDC dc = GetDC(button);
+    if (dc != nullptr) {
+        HGDIOBJ oldFont = SelectObject(dc, data->font);
+        RECT measured{0, 0, 0, 0};
+        DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &measured,
+                  DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        out.measuredWidth = static_cast<int>(measured.right - measured.left);
+        out.measuredHeight = static_cast<int>(measured.bottom - measured.top);
+        SelectObject(dc, oldFont);
+        ReleaseDC(button, dc);
+    }
+    return out.measuredWidth <= out.availableWidth && out.measuredHeight <= out.availableHeight;
 }
 
 void drawOwnerButton(const DRAWITEMSTRUCT& dis, UINT dpi) {
@@ -310,7 +435,7 @@ void drawOwnerButton(const DRAWITEMSTRUCT& dis, UINT dpi) {
     const bool hot = data->hot && enabled;
     const std::wstring text = getEditText(hwnd);
 
-    const COLORREF parentBg = (data->kind == ButtonKind::Nav) ? pal.sidebar : pal.panel;
+    const COLORREF parentBg = resolveSurface(data->surface, pal);
     FillRect(dc, &rc, brush(parentBg));
 
     COLORREF fill = pal.panelElevated;
@@ -319,8 +444,7 @@ void drawOwnerButton(const DRAWITEMSTRUCT& dis, UINT dpi) {
     int borderWidth = 1;
     int radius = scale(8, dpi);
     UINT textFormat = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-    RECT textRect = rc;
-    InflateRect(&textRect, -scale(8, dpi), 0);
+    RECT textRect = computeButtonTextRect(rc, data->kind, dpi);
 
     switch (data->kind) {
         case ButtonKind::Primary:
@@ -350,7 +474,6 @@ void drawOwnerButton(const DRAWITEMSTRUCT& dis, UINT dpi) {
             borderWidth = data->checked ? 1 : 0;
             textColor = data->checked ? pal.text : (hot ? pal.text : pal.textMuted);
             textFormat = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-            textRect.left += scale(10, dpi);
             break;
         case ButtonKind::Pill:
             radius = (rc.bottom - rc.top) / 2;
@@ -382,8 +505,6 @@ void drawOwnerButton(const DRAWITEMSTRUCT& dis, UINT dpi) {
             RECT knobRect{knobX, knobY, knobX + knob, knobY + knob};
             fillRoundedRect(dc, knobRect, knob / 2, RGB(255, 255, 255), RGB(255, 255, 255), 0);
 
-            textRect.left = track.right + scale(10, dpi);
-            textRect.right = rc.right - scale(8, dpi);
             textFormat = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
             drawTextLine(dc, text, textRect, enabled ? pal.text : pal.textDim, data->font, textFormat);
             if (focused) {
@@ -410,8 +531,6 @@ void drawOwnerButton(const DRAWITEMSTRUCT& dis, UINT dpi) {
                 SelectObject(dc, oldPen);
                 DeleteObject(pen);
             }
-            textRect.left = boxRect.right + scale(10, dpi);
-            textRect.right = rc.right - scale(6, dpi);
             textFormat = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
             drawTextLine(dc, text, textRect, enabled ? pal.text : pal.textDim, data->font, textFormat);
             if (focused) {
@@ -786,7 +905,8 @@ LRESULT SecondDeskMainWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             setWindowDarkMode(hwnd_, isDarkTheme());
             static const wchar_t* kLabels[kNavCount] = {L"Computers", L"This PC", L"Settings"};
             for (int i = 0; i < kNavCount; ++i) {
-                navButtons_.push_back(createButton(hwnd_, kIdNavBase + i, kLabels[i], ButtonKind::Nav, true));
+                navButtons_.push_back(
+                    createButton(hwnd_, kIdNavBase + i, kLabels[i], ButtonKind::Nav, true, SurfaceBg::Sidebar));
             }
             views_.push_back(createComputersView(app_));
             views_.push_back(createThisPcView(app_));
@@ -1044,10 +1164,10 @@ void SecondDeskMainWindow::paint(HDC dc, const RECT& client) {
 
     HPEN pen = CreatePen(PS_SOLID, 1, pal.border);
     HGDIOBJ oldPen = SelectObject(dc, pen);
-    MoveToEx(dc, sidebarWidth, 0, nullptr);
-    LineTo(dc, sidebarWidth, client.bottom);
-    MoveToEx(dc, sidebarWidth, headerHeight, nullptr);
-    LineTo(dc, client.right, headerHeight);
+    MoveToEx(dc, sidebarWidth - 1, 0, nullptr);
+    LineTo(dc, sidebarWidth - 1, client.bottom);
+    MoveToEx(dc, sidebarWidth, headerHeight - 1, nullptr);
+    LineTo(dc, client.right, headerHeight - 1);
     SelectObject(dc, oldPen);
     DeleteObject(pen);
 
@@ -1209,12 +1329,15 @@ int runUiTest(HINSTANCE instance, const std::wstring& outputDir) {
 
     std::string id1;
     std::string id2;
+    std::string id3;
     app.state.config.computers.add("Office Desktop", "192.168.1.40", &id1, nullptr);
     app.state.config.computers.markPaired(id1, true);
     app.state.config.computers.markUsed(id1, "2026-12-30 09:40");
     app.state.config.computers.add("Studio Workstation", "192.168.1.85", &id2, nullptr);
     app.state.config.computers.markPaired(id2, false);
-    app.state.config.computers.add("Home Server", "home-pc.local", nullptr, nullptr);
+    app.state.config.computers.add("Home Server", "home-pc.local", &id3, nullptr);
+    app.state.config.computers.markPaired(id3, true);
+    app.state.config.computers.markUsed(id3, "2026-12-29 18:10");
 
     app.session.running = true;
     app.session.computerId = id1;

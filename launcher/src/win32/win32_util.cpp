@@ -443,6 +443,28 @@ bool copyTextToClipboard(HWND owner, const std::wstring& text) {
     return true;
 }
 
+bool readTextFromClipboard(HWND owner, std::wstring& out) {
+    out.clear();
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+        return false;
+    }
+    if (!OpenClipboard(owner)) {
+        return false;
+    }
+    HANDLE data = GetClipboardData(CF_UNICODETEXT);
+    bool ok = false;
+    if (data != nullptr) {
+        const auto* locked = static_cast<const wchar_t*>(GlobalLock(data));
+        if (locked != nullptr) {
+            out = locked;
+            GlobalUnlock(data);
+            ok = !out.empty();
+        }
+    }
+    CloseClipboard();
+    return ok;
+}
+
 std::wstring pickFolderDialog(HWND owner, const wchar_t* title, const std::wstring& initialFolder) {
     IFileOpenDialog* dialog = nullptr;
     HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,

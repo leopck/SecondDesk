@@ -38,6 +38,7 @@ std::string currentTimestampText();
 
 bool generateRandomBytes(std::uint8_t* out, std::size_t size);
 bool copyTextToClipboard(HWND owner, const std::wstring& text);
+bool readTextFromClipboard(HWND owner, std::wstring& out);
 std::wstring pickFolderDialog(HWND owner, const wchar_t* title, const std::wstring& initialFolder = {});
 
 std::wstring quoteWindowsArgument(const std::wstring& argument);

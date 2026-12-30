@@ -56,4 +56,21 @@ std::vector<UiLayoutIssue> checkControlLayout(const UiRect& container,
     return issues;
 }
 
+std::vector<UiLayoutIssue> checkTextFit(const std::vector<UiTextFitCheck>& items) {
+    std::vector<UiLayoutIssue> issues;
+    for (const UiTextFitCheck& item : items) {
+        if (item.text.empty()) {
+            continue;
+        }
+        if (item.measuredWidth > item.availableWidth || item.measuredHeight > item.availableHeight) {
+            std::ostringstream out;
+            out << "Text does not fit in " << item.kind << " '" << item.text << "': needs "
+                << item.measuredWidth << "x" << item.measuredHeight << ", available "
+                << item.availableWidth << "x" << item.availableHeight;
+            issues.push_back({out.str()});
+        }
+    }
+    return issues;
+}
+
 }  // namespace seconddesk::core

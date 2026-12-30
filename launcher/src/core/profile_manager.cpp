@@ -2,6 +2,7 @@
 
 #include "core/ini.h"
 
+#include <algorithm>
 #include <cctype>
 #include <limits>
 #include <sstream>
@@ -244,6 +245,28 @@ bool parseDisplayMode(std::string_view text, DisplayMode& out) {
         return true;
     }
     return false;
+}
+
+std::string formatQualitySummary(const StreamProfile& profile, DisplayMode displayMode) {
+    std::string sizePart;
+    switch (displayMode) {
+        case DisplayMode::Separate:
+            sizePart = "Each monitor's own size";
+            break;
+        case DisplayMode::Combined:
+            sizePart = "Remote desktop size";
+            break;
+        case DisplayMode::One:
+            sizePart = std::to_string(profile.width) + "x" + std::to_string(profile.height);
+            break;
+    }
+    const int mbps = std::max(1, (profile.bitrateKbps + 500) / 1000);
+    std::string summary = sizePart + "  ·  " + std::to_string(profile.fps) + " fps  ·  " +
+                          std::to_string(mbps) + " Mbps";
+    if (profile.enableYuv444) {
+        summary += "  ·  Sharp text";
+    }
+    return summary;
 }
 
 bool parseCaptureSysKeys(std::string_view text, CaptureSysKeysMode& out) {

@@ -115,6 +115,10 @@ std::string_view displayModeToString(DisplayMode mode);
 std::string_view displayModeDisplayName(DisplayMode mode);
 bool parseDisplayMode(std::string_view text, DisplayMode& out);
 
+// Plain-word summary shown beside the Quality selector. Avoids showing a single
+// fixed resolution when every remote monitor streams at its own size.
+std::string formatQualitySummary(const StreamProfile& profile, DisplayMode displayMode);
+
 // Builds the value for --services from only the enabled service switches.
 // Returns empty string when no service is enabled.
 std::string formatServicesArgument(const StreamServiceOptions& services);

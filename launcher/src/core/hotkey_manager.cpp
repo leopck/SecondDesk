@@ -154,29 +154,29 @@ std::string_view hotkeyActionKey(HotkeyAction action) {
 std::string_view hotkeyActionDisplayName(HotkeyAction action) {
     switch (action) {
         case HotkeyAction::Quit:
-            return "Quit stream";
+            return "Disconnect";
         case HotkeyAction::UngrabInput:
             return "Release mouse and keyboard";
         case HotkeyAction::ToggleFullScreen:
             return "Toggle fullscreen";
         case HotkeyAction::ToggleStatsOverlay:
-            return "Toggle stats overlay";
+            return "Show connection details";
         case HotkeyAction::ToggleMouseMode:
-            return "Toggle mouse mode";
+            return "Switch between desktop and game mouse";
         case HotkeyAction::ToggleCursorHide:
-            return "Toggle cursor visibility";
+            return "Show or hide mouse cursor";
         case HotkeyAction::ToggleMinimize:
             return "Minimize window";
         case HotkeyAction::PasteText:
             return "Paste clipboard text";
         case HotkeyAction::TogglePointerRegionLock:
-            return "Toggle pointer region lock";
+            return "Keep mouse inside the window";
         case HotkeyAction::QuitAndExit:
-            return "Quit stream and exit app";
+            return "Disconnect and close";
         case HotkeyAction::ToggleKeyboardGrab:
-            return "Toggle system-key capture";
+            return "Send Windows shortcuts to the remote PC";
         case HotkeyAction::Hud:
-            return "Toggle HUD";
+            return "Show quick menu";
         case HotkeyAction::Count:
             break;
     }

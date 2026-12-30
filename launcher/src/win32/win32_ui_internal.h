@@ -78,6 +78,7 @@ inline constexpr int kIdHostPrintTokenEdit = 303;
 inline constexpr int kIdHostPrintSpoolBtn = 304;
 inline constexpr int kIdHostPrintToggle = 305;
 inline constexpr int kIdHostMicToggle = 306;
+inline constexpr int kIdHostPrintPaste = 307;
 
 // Settings view (400..499)
 inline constexpr int kIdSetTabShortcuts = 400;
@@ -147,6 +148,15 @@ enum class ButtonKind {
     Switch,
     Checkbox,
     KeyRecord,
+};
+
+// Surface behind a rounded button so outer corner pixels always match the host
+// surface in both light and dark themes.
+enum class SurfaceBg {
+    Page,
+    Panel,
+    Sidebar,
+    AccentSoft,
 };
 
 struct LauncherState {
@@ -223,11 +233,19 @@ struct AppContext {
 // Standard BUTTON + BS_OWNERDRAW helpers (real BUTTON role & text for screen readers).
 void moveControl(HWND control, const RECT& rect);
 void showControl(HWND control, bool visible);
-HWND createButton(HWND parent, int id, const std::wstring& text, ButtonKind kind, bool checkable = false);
+HWND createButton(HWND parent,
+                  int id,
+                  const std::wstring& text,
+                  ButtonKind kind,
+                  bool checkable = false,
+                  SurfaceBg surface = SurfaceBg::Panel);
 void setButtonChecked(HWND button, bool checked);
 bool isButtonChecked(HWND button);
 void setButtonText(HWND button, const std::wstring& text);
 void setButtonKind(HWND button, ButtonKind kind);
+void setButtonSurface(HWND button, SurfaceBg surface);
+int measureButtonWidth(HWND button, UINT dpi, int minLogicalWidth = 0);
+bool measureButtonTextFit(HWND button, UINT dpi, core::UiTextFitCheck& out);
 void drawOwnerButton(const DRAWITEMSTRUCT& dis, UINT dpi);
 
 HWND createEdit(HWND parent, int id, HFONT font, const std::wstring& text = {});

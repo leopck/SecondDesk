@@ -57,6 +57,8 @@ public:
                UINT endedMsg,
                std::wstring& error);
     bool isRunning() const { return running_.load(); }
+    // Ends the active streaming session when the user clicks Disconnect.
+    void stop();
     // Detaches the watcher thread if needed on process shutdown without
     // terminating the streaming client.
     void detachAndStopWatching();

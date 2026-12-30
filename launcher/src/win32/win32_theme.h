@@ -4,9 +4,12 @@
 #define NOMINMAX
 #endif
 
+#include "core/ui_layout_check.h"
+
 #include <windows.h>
 
 #include <string>
+#include <vector>
 
 namespace seconddesk::win32 {
 
@@ -87,6 +90,12 @@ bool setWindowDarkMode(HWND hwnd, bool dark);
 
 void fillRoundedRect(HDC dc, const RECT& rect, int radius, COLORREF fill, COLORREF border, int borderWidth = 1);
 void drawTextLine(HDC dc, const std::wstring& text, const RECT& rect, COLORREF color, HFONT font, UINT format);
+void drawWrappedTextInRect(HDC dc,
+                           const std::wstring& text,
+                           const RECT& rect,
+                           COLORREF color,
+                           HFONT font,
+                           bool verticalCenter = false);
 RECT drawWrappedText(HDC dc,
                      const std::wstring& text,
                      int x,
@@ -95,5 +104,8 @@ RECT drawWrappedText(HDC dc,
                      COLORREF color,
                      HFONT font,
                      UINT format = DT_LEFT | DT_WORDBREAK);
+
+// Active only during --ui-test to verify every painted label fits its rect.
+void setTextFitAuditSink(std::vector<core::UiTextFitCheck>* sink);
 
 }  // namespace seconddesk::win32
