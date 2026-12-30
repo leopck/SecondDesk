@@ -1190,8 +1190,11 @@ void ProfilesView::saveProfileFromFields() {
 }
 
 bool ProfilesView::onCommand(int id, int notifyCode, HWND control) {
-    (void)notifyCode;
     (void)control;
+    if (notifyCode != BN_CLICKED) {
+        // Edit controls report every change, including the ones made here.
+        return false;
+    }
     if (id >= kIdProfileBase && id < kIdProfileBase + kMaxProfilesInUi) {
         const int index = id - kIdProfileBase;
         const auto& profiles = app_.state.profiles.profiles();

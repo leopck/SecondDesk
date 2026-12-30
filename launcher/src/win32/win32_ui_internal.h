@@ -49,13 +49,19 @@ inline constexpr int kIdFlagBase = 420;
 inline constexpr int kIdProfileSave = 430;
 inline constexpr int kIdProfileReset = 431;
 inline constexpr int kIdPresetBase = 440;
-inline constexpr int kIdActionBase = 450;
 inline constexpr int kIdChordEdit = 460;
 inline constexpr int kIdChordApply = 461;
 inline constexpr int kIdChordClear = 462;
 inline constexpr int kIdChordResetPreset = 463;
+// One id per hotkey action. This once overlapped kIdChordEdit: filling the
+// edit box looked like an action click, which refilled it until the stack
+// overflowed at startup. Keep it last in this window's range.
+inline constexpr int kIdActionBase = 470;
 
 inline constexpr int kIdBridgeLaunchBase = 500;
+static_assert(kIdActionBase > kIdChordResetPreset &&
+                  kIdActionBase + static_cast<int>(core::kHotkeyActionCount) <= kIdBridgeLaunchBase,
+              "hotkey action ids overlap other controls");
 
 inline constexpr int kIdDriverCheckBase = 600;
 inline constexpr int kIdDriverOpenManager = 610;
