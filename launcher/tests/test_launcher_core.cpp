@@ -9,6 +9,7 @@
 #include "core/sunshine_controller.h"
 #include "core/ui_layout_check.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <iostream>
@@ -130,7 +131,7 @@ void testProfileManager() {
         CHECK_TRUE(!gaming->enableYuv444);
         CHECK_TRUE(gaming->framePacing);
         CHECK_TRUE(gaming->gameOptimizations);
-        CHECK_TRUE(!gaming->shareClipboard);
+        CHECK_TRUE(gaming->shareClipboard);
         CHECK_TRUE(!gaming->spanAllDisplays);
         CHECK_TRUE(!gaming->staticScreenRefinement);
         CHECK_EQ(gaming->name, std::string(kGamingProfileName));
@@ -270,7 +271,8 @@ void testProfileManager() {
 
         const std::vector<std::string> cli =
             ProfileManager::toMoonlightCliArguments(*productivity, "192.168.1.20");
-        CHECK_EQ(cli.size(), static_cast<std::size_t>(22));
+        CHECK_TRUE(std::count(cli.begin(), cli.end(), "--clipboard") == 1);
+        CHECK_TRUE(std::count(cli.begin(), cli.end(), "--absolute-mouse") == 1);
         CHECK_EQ(cli[0], std::string("stream"));
         CHECK_EQ(cli[1], std::string("192.168.1.20"));
         CHECK_EQ(cli[2], std::string("Desktop"));
@@ -640,6 +642,8 @@ void testStreamCommandLines() {
     CHECK_TRUE(hasFlag(args, "--no-yuv444"));
     CHECK_TRUE(hasFlag(args, "--frame-pacing"));
     CHECK_TRUE(hasFlag(args, "--game-optimization"));
+    CHECK_TRUE(hasFlag(args, "--clipboard"));
+    CHECK_TRUE(hasFlag(args, "--no-absolute-mouse"));
 
     // Every non-empty subset of (drive, print, mic) services.
     for (int mask = 0; mask < 8; ++mask) {

@@ -92,9 +92,17 @@ try {
     $tools = Join-Path $installDir 'tools'
     $null = Start-Logged 'webdav' "$tools\SecondDeskWebDav.exe" "--root `"$root`" --user seconddesk --password-stdin --port 18090" 'live-secret'
     $null = Start-Logged 'print-client' "$tools\SecondDeskPrintRelay.exe" "--client --bind 127.0.0.1:19100 --token-stdin --output-dir `"$printed`"" 'live-secret'
-    $stream = Start-Logged 'stream' $moonlight ('stream 127.0.0.1 Desktop --resolution 1280x720 --fps 30 --bitrate 5000 ' +
-        '--display-mode windowed --video-decoder software --displays one --hotkeys "quit=Ctrl+Alt+Q" ' +
-        '--services "drive=18090;print=19100;mic=19200"')
+    # Use the command that the launcher itself builds for Work with all monitors.
+    $commands = Join-Path $work 'launcher'
+    New-Item -ItemType Directory -Force -Path $commands | Out-Null
+    Start-Process -FilePath (Join-Path $installDir 'SecondDeskLauncher.exe') -Wait -ArgumentList @('--ui-test', $commands)
+    $command = ((Get-Content -LiteralPath (Join-Path $commands 'stream-commands.txt') -Raw) -replace "`r", '' -split "`n`n")[0]
+    $arguments = @($command.Trim() -split "`n")
+    $arguments[[Array]::IndexOf($arguments, '--services') + 1] = 'drive=18090;print=19100;mic=19200'
+    $arguments += '--video-decoder', 'software'
+    Remove-Item (Join-Path $commands '*.png')
+    Write-Host "command: $($arguments -join ' ')"
+    $stream = Start-Logged 'stream' $moonlight (($arguments | ForEach-Object { "`"$_`"" }) -join ' ')
     Wait-Until 'the video session started' { (Read-Shared $sunshineLog) -match 'CLIENT CONNECTED' } 60
     Wait-Until 'the shared connection is ready' { (Read-Shared "$work\stream.out") -match 'PRODUCTIVITY_SERVICE drive ready' } 30
 

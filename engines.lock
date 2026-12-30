@@ -4,18 +4,18 @@
     {
       "id": "moonlight-x64",
       "repository": "leopck/moonlight-qt",
-      "release": "productivity-v0.1.0-rc7",
-      "asset": "MoonlightPortable-x64-6.2.0-productivity.7.zip",
-      "sha256": "cc60f03cdaf0409ffaa77b0536e32de209e0f8eeb2a020495580c9bcf9df71e8",
+      "release": "productivity-v0.1.0-rc7.1",
+      "asset": "MoonlightPortable-x64-6.2.0-productivity.8.zip",
+      "sha256": "594ec63acfe3cc114f38bca678dd380fdd574ae33b3cf64978abcdc6aafe59aa",
       "kind": "moonlight",
       "destination": "moonlight/x64"
     },
     {
       "id": "moonlight-arm64",
       "repository": "leopck/moonlight-qt",
-      "release": "productivity-v0.1.0-rc7",
-      "asset": "MoonlightPortable-arm64-6.2.0-productivity.7.zip",
-      "sha256": "db904b7e9c336c57f547132909e81191b4dcb556043edb73028bcd5e9d7b2409",
+      "release": "productivity-v0.1.0-rc7.1",
+      "asset": "MoonlightPortable-arm64-6.2.0-productivity.8.zip",
+      "sha256": "91bdd835e03b44e74329d7f422fd119e396a9fab92011664f93a0a758041ae8e",
       "kind": "moonlight",
       "destination": "moonlight/arm64"
     },

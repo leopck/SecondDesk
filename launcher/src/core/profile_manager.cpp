@@ -305,7 +305,7 @@ std::vector<StreamProfile> ProfileManager::defaultProfiles() {
     productivity.videoCodec = VideoCodec::Auto;
     productivity.audioConfig = AudioConfig::Stereo;
     productivity.windowMode = WindowMode::FullscreenDesktop;
-    productivity.absoluteMouseMode = false;
+    productivity.absoluteMouseMode = true;
     productivity.gamepadMouse = true;
     productivity.captureSysKeysMode = CaptureSysKeysMode::Fullscreen;
     productivity.shareClipboard = true;
@@ -318,7 +318,7 @@ std::vector<StreamProfile> ProfileManager::defaultProfiles() {
     gaming.id = kGamingProfileId;
     gaming.name = kGamingProfileName;
     gaming.description =
-        "Low-latency 4:2:0 video, frame pacing, game optimizations, single display, clipboard off.";
+        "Low-latency 4:2:0 video, frame pacing, game optimizations, single display.";
     gaming.width = 1920;
     gaming.height = 1080;
     gaming.fps = 60;
@@ -335,7 +335,7 @@ std::vector<StreamProfile> ProfileManager::defaultProfiles() {
     gaming.absoluteMouseMode = false;
     gaming.gamepadMouse = true;
     gaming.captureSysKeysMode = CaptureSysKeysMode::Always;
-    gaming.shareClipboard = false;
+    gaming.shareClipboard = true;
     gaming.spanAllDisplays = false;
     gaming.displayMode = DisplayMode::One;
     gaming.adaptiveBitrate = true;
@@ -768,9 +768,10 @@ std::vector<std::string> ProfileManager::toMoonlightCliArguments(
             args.emplace_back("AV1");
             break;
     }
-    if (profile.absoluteMouseMode) {
-        args.emplace_back("--absolute-mouse");
-    }
+    // State these always. Otherwise Moonlight uses its own saved settings, where the
+    // clipboard and the desktop mouse are off by default.
+    args.emplace_back(profile.shareClipboard ? "--clipboard" : "--no-clipboard");
+    args.emplace_back(profile.absoluteMouseMode ? "--absolute-mouse" : "--no-absolute-mouse");
     if (profile.swapMouseButtons) {
         args.emplace_back("--mouse-buttons-swap");
     }
