@@ -4,36 +4,36 @@
     {
       "id": "moonlight-x64",
       "repository": "leopck/moonlight-qt",
-      "release": "productivity-v0.1.0-rc7.1",
-      "asset": "MoonlightPortable-x64-6.2.0-productivity.8.zip",
-      "sha256": "594ec63acfe3cc114f38bca678dd380fdd574ae33b3cf64978abcdc6aafe59aa",
+      "release": "productivity-v0.1.0-rc7.2",
+      "asset": "MoonlightPortable-x64-6.2.0-productivity.9.zip",
+      "sha256": "649b7dd3d6aa3b29cbf0c251adbc6ff0adb8f3077d0b35016bcd2cefe0bada8e",
       "kind": "moonlight",
       "destination": "moonlight/x64"
     },
     {
       "id": "moonlight-arm64",
       "repository": "leopck/moonlight-qt",
-      "release": "productivity-v0.1.0-rc7.1",
-      "asset": "MoonlightPortable-arm64-6.2.0-productivity.8.zip",
-      "sha256": "91bdd835e03b44e74329d7f422fd119e396a9fab92011664f93a0a758041ae8e",
+      "release": "productivity-v0.1.0-rc7.2",
+      "asset": "MoonlightPortable-arm64-6.2.0-productivity.9.zip",
+      "sha256": "2e860121c9404ab783b0a7a399f65673fffc758ac2362de6e30c6f2d835e894e",
       "kind": "moonlight",
       "destination": "moonlight/arm64"
     },
     {
       "id": "sunshine-amd64",
       "repository": "leopck/Sunshine",
-      "release": "productivity-v0.1.0-rc7",
+      "release": "productivity-v0.1.0-rc7.2",
       "asset": "Sunshine-Windows-AMD64-installer.msi",
-      "sha256": "d833852335786957061628e92a8f69a9974e81c8d72c848ee6f8e65dbcfd7ff9",
+      "sha256": "ebfc40accf87dcd155dddc17e76fdac4bcb39f453c7588e5a41da44c3ecb56e1",
       "kind": "file",
       "destination": "sunshine/Sunshine-Windows-AMD64-installer.msi"
     },
     {
       "id": "sunshine-arm64",
       "repository": "leopck/Sunshine",
-      "release": "productivity-v0.1.0-rc7",
+      "release": "productivity-v0.1.0-rc7.2",
       "asset": "Sunshine-Windows-ARM64-installer.msi",
-      "sha256": "8f9ea98f5ef3a1c14e3c13d99b4a373eb11b7d17dc26b25e5e195079d6310baf",
+      "sha256": "489ec7c533b3073ea1fa3ffe9753754e208c79ac8fd5dee0cf70dfca80b94957",
       "kind": "file",
       "destination": "sunshine/Sunshine-Windows-ARM64-installer.msi"
     }

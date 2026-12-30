@@ -139,6 +139,9 @@ buffer (design values, not measured on hardware).
 - Microphone helpers stay running without an audio device present.
 - Unit tests for client connection code, clipboard formats, display mapping,
   shortcuts, config migration, and reconnect policy.
+- **A real session on one PC** with the launcher's own Work command: pairing
+  with a PIN, the picture, a 20 MB file both ways through the shared folder, a
+  print job, a clipboard change, and disconnecting.
 
 **Tested on Linux with the real client worker, real Sunshine server code, and
 real SecondDesk helpers together:**
@@ -158,7 +161,7 @@ real SecondDesk helpers together:**
 - Windows mapping the shared folder as a drive through WebClient.
 - Printing on a real physical printer.
 - Audible microphone sound through a virtual audio cable.
-- Pairing end to end through the launcher UI.
+- Clicking through pairing in the launcher window.
 
 Lean checks small abstract models, not this C++ code.
 
