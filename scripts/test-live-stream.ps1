@@ -75,8 +75,14 @@ try {
     [IO.File]::WriteAllText($body, (@{ pin = '4821'; name = 'ci'; pairing_id = $pairing } | ConvertTo-Json))
     $answer = & curl.exe -k -s -u $login -H 'Content-Type: application/json' --data-binary "@$body" "$api/pin"
     if ($answer -notmatch 'true') { throw "The host refused the PIN: $answer" }
-    Wait-Until 'pairing completed' { $pair.HasExited } 30
-    if ($pair.ExitCode -ne 0) { throw "Pairing ended with $($pair.ExitCode)" }
+    # Moonlight now shows an OK button. The launcher then checks the pairing like this:
+    Start-Sleep -Seconds 3
+    $null = $pair.CloseMainWindow()
+    Wait-Until 'the pairing window closed' { $pair.HasExited } 20
+    $list = Start-Logged 'list' $moonlight 'list 127.0.0.1'
+    Wait-Until 'the app list arrived' { $list.HasExited } 40
+    if ($list.ExitCode -ne 0) { throw "The host did not accept the pairing: $($list.ExitCode)" }
+    Write-Host 'ok: the host accepted the pairing'
 
     # Both ends are on one PC, so the helpers here use other ports than the host's.
     $root = Join-Path $work 'root'

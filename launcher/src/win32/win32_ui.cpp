@@ -1044,11 +1044,28 @@ LRESULT SecondDeskMainWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case kMsgPairEnded: {
-            const bool succeeded = (wp == 0);
-            if (succeeded && !app_.pairing.computerId.empty()) {
+            // Moonlight ends the same way after success, a wrong PIN, and Cancel. Listing
+            // the apps works only when the other PC accepted this one.
+            if (wp == 0 && !app_.pairing.checking) {
+                const core::SavedComputer* pc =
+                    app_.state.config.computers.find(app_.pairing.computerId);
+                const std::wstring exe = app_.clientExecutable();
+                std::wstring error;
+                if (pc != nullptr && !exe.empty() &&
+                    app_.pairing.runner.start(exe, {L"list", widen(pc->address)}, directoryOf(exe),
+                                              hwnd_, kMsgPairEnded, error)) {
+                    app_.pairing.checking = true;
+                    refreshSession();
+                    return 0;
+                }
+            }
+            if (wp == 0 && app_.pairing.checking) {
                 app_.state.config.computers.markPaired(app_.pairing.computerId, true);
                 app_.saveState();
+            } else {
+                app_.pairing.problem = L"Pairing was not completed. Click Pair to try again.";
             }
+            app_.pairing.checking = false;
             app_.pairing.running = false;
             app_.pairing.pin.clear();
             refreshAllViews();

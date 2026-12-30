@@ -189,6 +189,8 @@ struct ActivePairingState {
     std::string computerId;
     std::string computerName;
     std::string pin;
+    bool checking = false;   // Pairing ended; asking the other PC whether it accepted us.
+    std::wstring problem;    // Shown once on the Computers page.
     PairProcessRunner runner;
 };
 

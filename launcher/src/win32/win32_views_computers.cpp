@@ -484,7 +484,11 @@ void ComputersView::onPaint(HDC dc, const RECT& client) {
     } else if (app_.pairing.running) {
         fillRoundedRect(dc, l.pairPanel, S(10), pal.accentSoft, pal.accent, 1);
         const int left = l.pairPanel.left + S(18);
-        const std::wstring title = L"Enter this PIN on " + widen(app_.pairing.computerName) + L":";
+        const std::wstring title =
+            app_.pairing.checking
+                ? L"Checking the pairing with " + widen(app_.pairing.computerName) + L"..."
+                : L"Enter this PIN on " + widen(app_.pairing.computerName) +
+                      L", then click OK in the Moonlight window:";
         drawTextLine(dc, title, RECT{left, l.pairPanel.top + S(10), l.pairCancel.left - S(16), l.pairPanel.top + S(32)},
                      pal.text, app_.fonts.get(FontRole::BodyBold), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         std::wstring spacedPin;
@@ -892,6 +896,7 @@ bool ComputersView::onCommand(int id, int notifyCode, HWND) {
     if (id == kIdCompCancelPair) {
         app_.pairing.runner.cancel();
         app_.pairing.running = false;
+        app_.pairing.checking = false;
         app_.pairing.pin.clear();
         infoMessage_ = L"Pairing cancelled.";
         app_.notifySessionChanged();
@@ -1036,6 +1041,10 @@ void ComputersView::onStateChanged() {
 }
 
 void ComputersView::onSessionChanged() {
+    if (!app_.pairing.problem.empty()) {
+        errorMessage_ = std::move(app_.pairing.problem);
+        app_.pairing.problem.clear();
+    }
     relayout();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
