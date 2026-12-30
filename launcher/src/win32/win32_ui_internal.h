@@ -8,7 +8,6 @@
 #include "core/host_sharing_config.h"
 #include "core/hotkey_manager.h"
 #include "core/launcher_config.h"
-#include "core/plugin_registry.h"
 #include "core/profile_manager.h"
 #include "core/service_session.h"
 #include "core/sunshine_controller.h"
@@ -163,7 +162,6 @@ enum class SurfaceBg {
 
 struct LauncherState {
     core::LauncherConfig config;
-    core::PluginRegistry registry;
     core::InstallRole role = core::InstallRole::Workstation;
     std::wstring appDir;
     std::wstring toolsDir;

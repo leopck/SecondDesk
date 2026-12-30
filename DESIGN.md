@@ -1,380 +1,368 @@
 # SecondDesk Design
 
-This document describes how SecondDesk is put together: its process and
-privilege boundaries, how the upstream forks stay rebaseable, how the launcher
-and installer are structured, what the Lean 4 proofs cover, and what is
-deliberately out of scope.
+This document describes how SecondDesk works: process boundaries, the shared
+encrypted connection, helper protocols, launcher core and Win32 GUI, installer,
+tests, and build steps.
 
-## 1. Goals and non-goals
+## 1. Goals and boundaries
 
-SecondDesk aims to be one cohesive Windows remote-desktop product for both
-productivity work and low-latency gaming while preserving the strengths of
-Sunshine and Moonlight:
+SecondDesk combines thin forks of Sunshine (host service) and Moonlight
+(client) behind one Windows launcher, one installer, and local helper tools:
 
-- Keep the native DXGI capture -> hardware encoder -> low-latency UDP video
-  path and Moonlight's decoder/input stack.
-- Add productivity features that `mstsc` users expect. Rich clipboard and
-  multi-monitor support exist in the engine forks. Drive, print, and
-  microphone redirection wait for the bulk connection. Third-party driver
-  entries only launch official installers downloaded by the user.
-- Present one launcher, one installer, saved profiles, and ergonomic
-  customizable hotkeys.
-- Stay clearly GPLv3 with visible attribution, corresponding source, and
-  trademark-clean SecondDesk branding.
+- Keep Sunshine's capture/encode pipeline and Moonlight's decode/input path.
+- Carry clipboard, shared folder, print, and microphone traffic inside
+  Sunshine's existing paired HTTPS port instead of opening new ports.
+- Keep all launcher decisions in portable C++17 (`launcher/src/core/`) so they
+  build and run unit tests on Linux and Windows.
+- Stay GPLv3 with clear attribution and no bundled third-party kernel drivers.
 
-Non-goals and platform boundaries are listed in section 9.
+Non-goals: Windows Server multi-user RDS, unlocked independent sessions behind
+`Win+L`, Kerberos SSO, smart-card redirection, or a custom Windows printer
+driver.
 
-## 2. Repository and component map
+## 2. Repository layout
 
 ```text
-SecondDesk (umbrella, GPLv3)
+SecondDesk (GPLv3)
 ├── launcher/
-│   ├── src/core/          pure C++17, no Windows headers, unit-tested
-│   │   ├── ini.*          ordered INI parser/serializer
-│   │   ├── computer_store.*    saved computers, pairing/last-used, migration
-│   │   ├── launcher_config.*   unified launcher.ini load/save/migration/recovery
-│   │   ├── profile_manager.*   profiles, DisplayMode, stream/pair CLI builders
-│   │   ├── hotkey_manager.*    presets, chord parser, key recording, --hotkeys
-│   │   ├── service_session.*   PRODUCTIVITY_SERVICE parser, helper argv, tokens
-│   │   ├── sunshine_controller.*  service status abstraction + plain summaries
-│   │   ├── ui_layout_check.*   control overlap and clipping audit
-│   │   ├── png_writer.*        dependency-free RGB PNG encoder for --ui-test
-│   │   └── plugin_registry.*   helper tools + third-party driver catalog
-│   └── src/win32/         native Win32 light/dark GUI (SecondDeskLauncher.exe)
-├── plugins/               Phase 2-4 user-mode C++17 tools and tests
-├── installer/             Inno Setup unified installer
-├── formal/                Lean 4.37.1 models, proofs, AxiomCheck
-├── scripts/               rebase-upstream.sh
-└── upstream/              git submodules pinned to thin fork branches
-    ├── sunshine/          LizardByte/Sunshine fork (productivity/windows)
-    ├── moonlight-qt/      moonlight-stream/moonlight-qt fork
-    └── moonlight-common-c/ moonlight-stream/moonlight-common-c fork
+│   ├── src/core/             portable C++17 (no Windows headers)
+│   │   ├── ini.*                 ordered INI parser and serializer
+│   │   ├── computer_store.*      saved computers and last_host migration
+│   │   ├── host_sharing_config.* sunshine.conf parser and safe updater
+│   │   ├── launcher_config.*     launcher.ini load/save/migration, InstallRole
+│   │   ├── profile_manager.*     Work/Game/Custom profiles, CLI builder
+│   │   ├── hotkey_manager.*      12 actions, presets, recording, --hotkeys
+│   │   ├── service_session.*     PRODUCTIVITY_SERVICE parser, helper argv
+│   │   ├── sunshine_controller.* host service status and plain summaries
+│   │   ├── ui_layout_check.*     overlap, clipping, and text-fit checks
+│   │   └── png_writer.*          dependency-free RGB PNG encoder
+│   ├── src/win32/            native Win32 GUI (SecondDeskLauncher.exe)
+│   └── tests/                unit tests (test_launcher_core)
+├── plugins/
+│   ├── webdav-bridge/        SecondDeskWebDav.exe + tests
+│   ├── print-relay/          SecondDeskPrintRelay.exe + tests
+│   ├── mic-bridge/           SecondDeskMicBridge.exe + tests
+│   ├── driver-manager/       SecondDeskDriverManager.exe + tests
+│   └── curtain-mode/         SecondDeskCurtain.exe + tests
+├── installer/                Inno Setup 6 unified installer (SecondDesk.iss)
+├── scripts/                  engine staging, Windows install smoke, rebase
+├── formal/                   Lean 4.37.1 abstract protocol models
+└── upstream/                 pinned thin fork submodules
 ```
 
-SecondDesk-specific code lives outside the upstream trees. Upstream changes
-are small, focused topic commits on the `productivity/windows` branches, so
-rebasing onto new upstream `master` commits stays predictable.
+## 3. Process and privilege boundary
 
-## 3. Process and privilege isolation boundary
-
-Windows UAC and lock-screen capture require a privileged service, while
-decoding untrusted network video should not run privileged. SecondDesk keeps
-these roles in separate OS processes:
+Windows UAC and lock-screen capture need a privileged service, while video
+decoding and the launcher UI stay unprivileged:
 
 ```text
-Unprivileged user session                         Privileged service boundary
-+------------------------------------------+      +--------------------------------+
-| SecondDeskLauncher.exe (asInvoker)       |      | SunshineService (LocalSystem)  |
-|  - 5 Win32 views, profiles, hotkeys      |      |  - sunshine.exe host engine    |
-|  - SCM status query (read)               | SCM  |  - DXGI capture / encoders     |
-|  - https://127.0.0.1:47990 probe         |<---->|  - input injection             |
-|  - launches tools and Moonlight          | HTTPS|  - clipboard host transport    |
-|                                          |      |  - config in <Sunshine>\config |
-| Moonlight.exe (user session)             |      |  - LocalSystem token           |
-|  - video decode, audio, input, GUI       |      +--------------------------------+
-+------------------------------------------+               ^
-        |  UAC helper only for SCM start/stop/restart       |
-        +-------- ShellExecuteW "runas" -> --service-action-+
+Unprivileged user session                       Privileged service boundary
++----------------------------------------+      +------------------------------+
+| SecondDeskLauncher.exe (asInvoker)     |      | SunshineService (LocalSystem)|
+|  - 3 places: Computers, This PC,       | SCM  |  - sunshine.exe host engine  |
+|    Settings                            |<---->|  - capture, encode, input    |
+|  - read-only SCM + loopback HTTPS      |HTTPS |  - /productivity/bulk server |
+|  - Job Object for loopback helpers     |      |  - config/sunshine.conf      |
+| Moonlight.exe (user session)           |      +------------------------------+
+|  - video, audio, input, bulk client    |                     ^
++----------------------------------------+                     |
+        |  narrow elevated helper only when needed             |
+        +--- ShellExecuteW "runas" --service-action -----------+
 ```
 
-Key rules:
+- `SecondDeskLauncher.exe` declares `asInvoker` in `app.manifest`.
+- If the account lacks SCM permission to start or stop `SunshineService`, the
+  launcher asks for UAC consent for `SecondDeskLauncher.exe --service-action
+  start|stop|restart`, which performs only that SCM action and exits.
+- During installation (already elevated), the installer runs
+  `SecondDeskLauncher.exe --enable-host-sharing` to add missing sharing keys
+  to `sunshine.conf` and restart `SunshineService`.
+- On **This PC**, the launcher reads `sunshine.conf` with plain read-only file
+  access. If the file is missing or unreadable without administrator rights,
+  the UI omits the sharing status line.
 
-1. `SunshineService` is registered by the Sunshine MSI and runs as
-   `LocalSystem`. It captures UAC prompts and the lock screen. The launcher
-   and Moonlight never run as `SYSTEM` or `LocalSystem`.
-2. The launcher manifest requests `asInvoker` (`launcher/src/win32/app.manifest`).
-   Its SCM query uses `SC_MANAGER_CONNECT` + `SERVICE_QUERY_STATUS`, which is
-   normally allowed for an unprivileged user.
-3. Start/stop/restart call `StartServiceW` / `ControlService`. If the account
-   lacks permission, the backend returns `elevationRequired`. The GUI then
-   asks for UAC consent and launches `SecondDeskLauncher.exe
-   --service-action start|stop|restart` elevated. That narrow helper performs
-   only the SCM operation and exits. The GUI keeps running unprivileged.
-4. HTTPS status probing uses `WinHTTP` to `https://127.0.0.1:47990` only.
-   The probe rejects non-loopback URLs; self-signed loopback signatures are
-   accepted for the liveness check only. The Web UI opens in the user's
-   browser.
-5. The unified installer runs elevated only during installation/uninstallation
-   (Program Files and service registration). It invokes the Sunshine MSI
-   quietly via `msiexec`; the MSI's deferred custom actions
-   (`Impersonate="no"`) execute in the MSI server context as `LocalSystem`
-   and register/start `SunshineService`.
-6. Phase 3 driver installation is delegated to `SecondDeskDriverManager.exe`.
-   It runs unprivileged for catalog and license/source notices. When given
-   `--install-file` and `--sha256`, it verifies the separately downloaded
-   installer's SHA-256 digest and Authenticode signature, checks the role
-   matrix, and starts the official installer elevated via `ShellExecuteEx`
-   `runas`. Driver add-ons are independent third-party works, not linked into
-   SecondDesk (GPLv3 mere aggregate).
+## 4. Shared encrypted connection and services
 
-## 4. Upstream submodule and rebase model
+All productivity traffic shares one TLS connection upgraded on Sunshine's
+existing HTTPS port:
 
-`.gitmodules` pins three forks:
+```text
+GET /productivity/bulk HTTP/1.1
+Connection: Upgrade
+Upgrade: productivity-bulk/1
+X-Productivity-Token: <64 hex digits>
+```
 
-| Submodule | Fork | Branch | Upstream |
-|---|---|---|---|
-| `upstream/sunshine` | `leopck/Sunshine` | `productivity/windows` | `LizardByte/Sunshine` `master` |
-| `upstream/moonlight-qt` | `leopck/moonlight-qt` | `productivity/windows` | `moonlight-stream/moonlight-qt` `master` |
-| `upstream/moonlight-common-c` | `leopck/moonlight-common-c` | `productivity/windows` | `moonlight-stream/moonlight-common-c` `master` |
+- **Auth**: the host generates a 32-byte random token per `/launch` or
+  `/resume` and returns it in `<productivityBulkToken>`. The host verifies the
+  token in constant time, verifies the TLS peer certificate matches the active
+  session's paired `client_cert`, checks the session is live, and allows at
+  most one attached bulk connection. Otherwise it returns 403 and closes.
+- **Framing**: little-endian 12-byte header (`u8 type | u8 flags | u16 res=0 |
+  u32 stream_id | u32 length`) with `OPEN`, `ACCEPT`, `REJECT`, `DATA`,
+  `WINDOW`, `FIN`, `RESET`, `PING`, and `PONG`. Client ids are odd; host ids
+  are even. At most 64 open streams; 256 KiB default window (1 MiB max); 16 KiB
+  DATA chunks round-robin with control frames and high-priority streams (`mic`)
+  sent first. The mux implementation (`mux.{h,cpp}`) is mirrored byte-for-byte
+  between Sunshine and Moonlight.
+- **Timeout and reconnect**: the host closes a silent connection after 45 s.
+  Losing the bulk connection does not end the video stream: services report
+  unavailable, clipboard falls back to ENet, and the client reconnects after
+  1, 2, 4, 8 s and then every 15 s while streaming.
+- **Services allowlist** (all loopback `127.0.0.1` only):
 
-Rules:
+| Service | Opened by | Host side | Client side | Default port |
+|---|---|---|---|---|
+| `clipboard/1` | sender | clipboard engine | clipboard engine | in-process |
+| `drive/1` | host | listens on `productivity_drive_port` | connects to WebDAV helper | 8090 |
+| `print/1` | host | listens on `productivity_print_port` | connects to print receiver | 9100 |
+| `mic/1` (high prio) | client | connects to `productivity_mic_port` | listens for mic sender | 9200 |
 
-- Product glue (launcher, installer, plugins, formal models, docs) stays in
-  the umbrella repo. Upstream trees carry only streaming/protocol changes and
-  bug fixes needed by SecondDesk.
-- Each fork branch is a thin stack of topic commits rebased onto upstream
-  `master`, never a permanent merge-heavy fork. `scripts/rebase-upstream.sh`
-  fetches upstream `master` for all three repos, reports ahead/behind counts
-  (`--check`), rebases clean branch heads (`--rebase`), and stops with exact
-  recovery commands on conflicts.
-- The shared native clipboard core is byte-identical in both repositories:
-  - `upstream/sunshine/src/productivity/clipboard.h` ==
-    `upstream/moonlight-qt/app/productivity/clipboard.h`
-  - `upstream/sunshine/src/productivity/clipboard.cpp` ==
-    `upstream/moonlight-qt/app/productivity/clipboard.cpp`
-  - `upstream/sunshine/src/productivity/DESIGN.md` ==
-    `upstream/moonlight-qt/app/productivity/DESIGN.md`
-  `--rebase` runs `cmp` on all three pairs and fails on any difference. The
-  UI adapters in each repository stay separate so neither app depends on the
-  other's GUI toolkit.
-- The umbrella repo pins submodule commits. After a fork rebase, the main
-  agent commits the updated submodule pointers and release manifests together
-  so source tags match every binary artifact.
+- **Host flags**: `productivity_drive`, `productivity_print`, and
+  `productivity_mic` default to off in Sunshine. Disabled services reject
+  `OPEN` and the client prints `PRODUCTIVITY_SERVICE <name> unavailable
+  host-disabled` on stdout.
+- **Client CLI**: `--services "drive=8090;print=9100;mic=9200"` enables only
+  the listed services. The client prints `PRODUCTIVITY_SERVICE <name>
+  <ready|unavailable> [reason]` on stdout for the launcher.
+- **Private protocol IDs**: feature bits `0x00100000..0x01000000`
+  (`CLIPBOARD_V1`, `COMBINED_DISPLAY_V1`, `CLIPBOARD_EXT_FORMATS_V1`,
+  `PRODUCTIVITY_BULK_V1`, `PER_MONITOR_V1`) and clipboard control message type
+  `0x5580` avoid collisions with upstream Sunshine/Moonlight PRs. RC6 and RC7
+  clipboards are not compatible with each other.
 
-## 5. Launcher core design
+## 5. Per-monitor streams and hotkeys
 
-`seconddesk_launcher_core` is pure C++17 with no `<windows.h>` dependency. It
-builds and runs tests on Linux and Windows.
+- **Per-monitor mode (`--displays separate`)**: the primary client session
+  requests `GET /displaylist` on the host, maps host monitors to local
+  monitors with a pure layout function, and starts one secondary client
+  process per extra monitor (`--secondary --display <Name> --display-map ...`),
+  waiting for `PRODUCTIVITY_READY` from each before starting the next. Each
+  stream encodes at its own display size with bitrate split by pixel count
+  (2 Mbps floor). Pinned sessions use virtual-desktop mouse coordinates when
+  `<ProductivityDisplay>` is present in the launch response.
+- **Combined mode (`--displays combined`)**: Sunshine composes all host
+  monitors into one frame; Moonlight spans one borderless window across local
+  monitors.
+- **Hotkeys (`--hotkeys`)**: 12 actions (`quit`, `ungrab`, `fullscreen`,
+  `stats`, `mousemode`, `cursor`, `minimize`, `pastetext`, `regionlock`,
+  `quitexit`, `keyboardgrab`, `hud`). Canonical modifier order is
+  `Ctrl+Alt+Shift+Win+<Key>`. Function keys `F1`-`F24` can stand alone; other
+  keys require at least one modifier. `Ctrl+Alt+Delete` and duplicates are
+  rejected. The launcher passes `--hotkeys` on the command line only; no
+  Moonlight INI file is exported.
 
-### 5.1 INI document
+## 6. Helper programs
 
-`IniDocument` preserves section and key insertion order, parses UTF-8 with
-optional BOM and CRLF, ignores `#`/`;` comments, and rejects malformed lines.
-All profile, hotkey, and launcher state serialization flows through it.
+All enabled client helpers start inside a Windows Job Object configured with
+`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Fresh random tokens go through stdin
+pipes (`--password-stdin` / `--token-stdin`) so secrets never appear on
+process command lines.
 
-### 5.2 Profile manager
+### 6.1 Shared-folder helper (`SecondDeskWebDav.exe`)
 
-`ProfileManager` ships two validated defaults:
+- Serves one local folder over HTTP/WebDAV on `127.0.0.1` only.
+- Supports HTTP Basic (`--user`, `--password` / `--password-stdin`) and Bearer
+  (`--token` / `--token-stdin`) auth with constant-time comparison.
+- Normalizes request paths and rejects `..`, encoded separators, backslashes,
+  control characters, and symlinks escaping the root.
+- Windows `net use Z: http://127.0.0.1:8090/share /user:seconddesk <token>`
+  uses HTTP Basic auth over the host's loopback `drive/1` listener.
 
-- `Productivity 4:4:4` (`productivity-444`): 2560x1440 @ 60 fps, 50 Mbps,
-  YUV 4:4:4, clipboard on, span all displays on, AIMD bitrate on,
-  static-screen refinement on, fullscreen-desktop window, system-key capture
-  in fullscreen.
-- `Gaming Low-Latency` (`gaming-low-latency`): 1920x1080 @ 60 fps, 25 Mbps,
-  4:2:0, V-Sync off, frame pacing on, game optimizations on, clipboard off,
-  single display, static refinement off, system-key capture always.
+### 6.2 Print helper (`SecondDeskPrintRelay.exe`)
 
-Serialization uses Moonlight's `[streamsettings]` key names and Sunshine's
-host key names (`clipboard_sync`, `adaptive_bitrate`,
-`static_screen_refinement`) so the same profile can drive both sides.
-`toMoonlightCliArguments` maps a profile to `Moonlight.exe stream <host>
-<app> ...` flags for Quick Stream (`--resolution`, `--fps`, `--bitrate`,
-`--yuv444`/`--no-yuv444`, `--hdr`/`--no-hdr`, `--vsync`/`--no-vsync`,
-`--frame-pacing`/`--no-frame-pacing`, `--game-optimization`,
-`--display-mode`, `--audio-config`, `--capture-system-keys`,
-`--video-codec`, and optional mouse flags).
+- Not a Windows printer driver: the host side (`--host`) watches a spool
+  directory for `.pdf` files and sends each finished file over loopback TCP to
+  `127.0.0.1:9100`; the client side (`--client --print`) saves and prints it
+  via `ShellExecuteW(..., L"print", ...)`, which requires an installed PDF
+  print handler.
+- Wire frame: 8-byte magic `SDPDF01\0`, 32-bit big-endian token length, 64-bit
+  big-endian PDF size (<= 64 MiB), 32-byte SHA-256 digest, token bytes, and
+  PDF payload (must start with `%PDF-`).
+- **One-byte status answer**: after verifying magic, token, header, SHA-256,
+  saving, and invoking the print handler, the receiver writes one
+  `ReceiveStatus` byte back on the same TCP socket and closes it. The sender
+  waits up to 60 s for that byte.
+- **Retry**: the spool watcher deletes a PDF only after the receiver answers
+  `ReceiveStatus::Received`. On any error (disconnected tunnel, wrong code,
+  missing PDF print handler), the file stays in the spool folder and is
+  retried every 5 s (`kRetryDelay`).
 
-### 5.3 Hotkey manager
+### 6.3 Microphone helper (`SecondDeskMicBridge.exe`)
 
-`HotkeyManager` models the 12 contract actions: `quit`, `ungrab`, `fullscreen`,
-`stats`, `mousemode`, `cursor`, `minimize`, `pastetext`, `regionlock`,
-`quitexit`, `keyboardgrab`, and `hud`. It formats chords with canonical
-modifier order `Ctrl+Alt+Shift+Win+<key>`. Other keys need a modifier;
-`F1`-`F24` can stand alone. The parser rejects unknown keys, duplicates,
-multiple keys, and `Ctrl+Alt+Delete`. Three presets, custom edits, empty
-chords, and conflict detection feed one `--hotkeys` value for Quick Stream.
-The launcher saves contract names in its own INI file and migrates the RC6
-names on the next save. There is no exported Moonlight configuration file.
-Unknown future action keys remain ignored.
+- Loopback TCP only (the old unencrypted UDP mode was removed). Uses
+  `TCP_NODELAY` and 48 kHz, 16-bit signed, 1-channel PCM (480 samples = 10 ms
+  per frame).
+- **Frame format**: 4-byte magic `SDM1`, 16-bit little-endian sample count
+  (1..960), then `count` 16-bit little-endian samples. `FrameParser`
+  reassembles frames across arbitrary TCP splits and rejects bad magic or
+  invalid counts.
+- **`PlayoutBuffer`**: outputs silence until `targetSamples` (default 3 frames
+  = 30 ms) have arrived, and again after running dry. When queued audio
+  exceeds `maximumSamples` (default 15 frames = 150 ms) after a stall, it
+  drops old samples down to `targetSamples` so delay stays bounded.
+- **Device buffer**: on Windows, the WASAPI render sink keeps 20 ms
+  (2 frames = 960 samples) queued in the playback endpoint (design total ~30
+  ms playout + 20 ms device buffer; not measured on real hardware).
+- **One sender at a time**: `runReceiver` accepts one TCP sender, plays until
+  EOF, invalid data, device failure, or stop, then closes the socket and loops
+  to accept the next sender.
+- **Device reopen**: the sender (`runSender`) opens the default microphone
+  only while connected. If capture fails (unplugged or changed device), it
+  drops and reopens the default microphone after 200 ms. If the receiver's
+  playback device fails, it closes the sender socket so the sender reconnects;
+  with `--wait`, the sender retries connecting every 250 ms.
 
-### 5.4 Sunshine status controller abstraction
+### 6.4 Optional driver manager and privacy curtain
 
-`SunshineStatusController` is independent of Win32:
+- `SecondDeskDriverManager.exe`: lists third-party driver notices and licenses
+  (`sudovda`, `usbipd-win`, `usbip-win2`, `winfsp`), checks role rules, and
+  verifies SHA-256 and Authenticode signatures before running an official
+  installer downloaded by the user. No driver is bundled.
+- `SecondDeskCurtain.exe`: blanks physical monitors with topmost curtain
+  windows and monitor power-off while virtual displays stay capturable; a
+  parent-PID watchdog and RAII cleanup restore monitors on exit.
 
-- `SunshineServiceBackend` (interface): `queryService`, `start`, `stop`,
-  `restart`, `webUiUrl`, `openWebUi`.
-- `LocalHttpsProbe` (interface): `probe(url, timeoutMs)` returning
-  reachability, HTTP status, version, and error.
-- `SunshineStatusController`: combines SCM state with a loopback HTTPS probe
-  only when `ServiceState::Running`, derives health (`Ready`,
-  `WebUiUnreachable`, `ServiceDown`, `Unknown`), maps Win32
-  `SERVICE_STATUS` numeric states, produces user summaries, and propagates
-  `elevationRequired` results.
+## 7. Launcher core and Win32 GUI
 
-The Win32 implementation (`win32_sunshine.cpp`) uses the SCM for
-`SunshineService` and WinHTTP for `https://127.0.0.1:47990`. Unit tests use
-fake backend/probe implementations to cover all state combinations and
-operation paths.
+`seconddesk_launcher_core` contains all portable logic:
 
-### 5.5 Plugin and driver registry
+- `IniDocument`: ordered UTF-8 INI parser/serializer (handles BOM, CRLF, `#`/`;`
+  comments, rejects malformed lines).
+- `ComputerStore`: saved computers (`[computer <id>]`), validation, duplicate
+  address checks, and migration from legacy `[launcher] last_host`.
+- `HostSharingConfig`: parses and updates `sunshine.conf` using Sunshine's
+  exact comment, multi-line `[...]` list, and boolean rules; appends missing
+  `productivity_* = enabled` lines without altering existing lines, comments,
+  or user-disabled keys.
+- `LauncherConfig`: unified `%LOCALAPPDATA%\SecondDesk\launcher.ini`
+  load/save, RC6 and earlier RC7 migration, graceful recovery from corrupted
+  files, plus `InstallRole` (`Workstation`, `ClientOnly`, `HostOnly`).
+- `ProfileManager`: Work (`productivity-444`), Game (`gaming-low-latency`),
+  and Custom profiles; `DisplayMode` (`separate`/`combined`/`one`);
+  `formatQualitySummary`; `buildStreamCommandArguments` and
+  `buildPairCommandArguments`.
+- `HotkeyManager`: 12 contract actions, 3 presets (`seconddesk-simple`
+  default), `evaluateRecordedKey`, `virtualKeyToHotkeyName`, and conflict
+  detection.
+- `ServiceSessionTracker`: parses `PRODUCTIVITY_SERVICE` stdout lines, maps
+  `host-disabled`, `host unsupported`, `port busy`, and `connection lost` to
+  plain words, formats random tokens and 4-digit PINs, and builds secret-free
+  helper argument lists.
+- `UiLayoutCheck` and `PngWriter`: overlap, clipping, and text-fit validation
+  plus a dependency-free uncompressed RGB PNG writer.
 
-`PluginRegistry` is pure data plus role logic:
+The Win32 GUI (`launcher/src/win32/`) is a thin native layer:
 
-- Five product tool entries: `webdav-bridge`, `print-relay`, `mic-bridge`,
-  `driver-manager`, and `curtain-mode`. The first three have
-  `launchable=false`; the interface says **Not available yet** and does not
-  start them until the bulk connection lands.
-- Four driver add-ons with the exact DriverManager allow matrix:
-  - `sudovda` (Host Only, Workstation)
-  - `usbipd-win` (Client Only)
-  - `usbip-win2` (Host Only)
-  - `winfsp` (Client Only, Workstation)
-  Each has upstream URL, license text, source offer URL, `requiresAdmin=true`,
-  and `bundled=false`. The interface states that these entries only launch an
-  official installer that the user downloads. They do not download a driver.
-- `InstallRole` (`Workstation`, `ClientOnly`, `HostOnly`) and `RoleScope`
-  rules (`Client` = Client Only or Workstation; `Host` = Host Only or
-  Workstation; `Both` = all roles; `ClientOnly`; `HostOnly`).
-- `buildDriverManagerArguments` builds `--mere-aggregate --role <role>
-  [--select <id>]` (one `--select` per invocation) and fails on unknown,
-  duplicated, multiple, or role-incompatible ids, matching
-  `SecondDeskDriverManager` verification.
+- Per-monitor DPI (`PER_MONITOR_AWARE_V2`) and live dark/light theme following
+  Windows `AppsUseLightTheme` and `WM_SETTINGCHANGE`.
+- Standard Win32 `"BUTTON"` controls with `BS_OWNERDRAW` and
+  `SetWindowSubclass` hover tracking give screen readers a real button role
+  and window text, visible focus rings, surface-matched corners (`SurfaceBg`),
+  and `IsDialogMessageW` keyboard navigation.
+- Buttons size from measured text using the same `HFONT` and chrome padding
+  used during paint.
+- Closing the window while a stream is running hides the window without asking
+  and keeps the stream and its helpers running until the client process exits.
+- `--ui-test <dir>` opens all three places (and all four Settings sub-tabs) in
+  dark and light themes at 100% (96 DPI) and 150% (144 DPI) with sample data,
+  presses every navigation button via `BM_CLICK`, audits every visible control
+  for overlaps, clipping, empty button names, and button/label text fit, and
+  writes PNG screenshots without starting engines or touching user settings.
 
-### 5.6 Win32 GUI and `--ui-test`
+## 8. Unified installer
 
-`SecondDeskLauncher.exe` (built only on Windows) uses raw Win32 + GDI,
-C++17, with no external GUI dependencies:
+`installer/SecondDesk.iss` (Inno Setup 6) builds one installer for x64 and
+ARM64 Windows:
 
-- Process: `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`,
-  `uxtheme.dll` `AllowDark` mode, title bar theme via `DwmSetWindowAttribute`,
-  and live light/dark theme detection from `AppsUseLightTheme` plus
-  `WM_SETTINGCHANGE`.
-- Controls and accessibility: standard Win32 `"BUTTON"` controls with
-  `BS_OWNERDRAW` and `SetWindowSubclass` hover tracking give screen readers a
-  real button role and real window text (`GetWindowTextW`), with clear focus
-  rings and full `IsDialogMessageW` keyboard navigation.
-- Three places: `Computers`, `This PC`, and `Settings` (four sub-tabs:
-  `Shortcuts`, `Quality`, `Shared folder`, `About & Licenses`). Plain words are
-  used everywhere outside `About & Licenses`. Errors appear inline next to the
-  control that failed.
-- Helper lifecycle (`win32_process.*`): enabled helpers start on loopback
-  before the stream inside a Windows Job Object with
-  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Fresh random tokens go over stdin pipes
-  (`--password-stdin` / `--token-stdin`), never on process command lines. The
-  streaming client stays outside the Job Object; closing the launcher window
-  during a stream hides the window without asking and keeps the stream and its
-  helpers alive until the stream ends.
-- Automated CI check (`--ui-test <dir>`): runs with deterministic sample data
-  without touching user settings or starting engines. It switches between dark
-  and light themes at 100% (96 DPI) and 150% (144 DPI) scale, presses every
-  navigation button via `BM_CLICK`, audits every visible control for overlaps,
-  clipping, and empty button names via `core::checkControlLayout`, and writes
-  PNG screenshots via `core::encodeRgbPng`. Windows CI runs it both from the
-  build output and from the installed copy during the silent installer smoke
-  test.
+- Compile-time checks fail if any launcher, helper, Moonlight, or Sunshine
+  payload is missing. CI includes a negative test proving a missing engine
+  fails `iscc`.
+- Installs only the matching Moonlight architecture and deletes `portable.dat`
+  so Moonlight uses standard per-user settings.
+- On Workstation and Host Only, installs the Sunshine MSI quietly via
+  `msiexec`, runs `SecondDeskLauncher.exe --enable-host-sharing` when the
+  default-checked `host_sharing` task is selected, and optionally sets
+  `HKLM\SYSTEM\CurrentControlSet\Services\WebClient\Parameters\BasicAuthLevel`
+  to `2` when the unchecked `webclient_http` task is selected (saving the old
+  value under `HKLM\Software\SecondDesk` and restoring or deleting it on
+  uninstall).
 
-## 6. Streaming engine changes in the forks
+## 9. Tests and verification scope
 
-The forks implement the Phase 1 streaming behavior while keeping stock
-compatibility:
+- **Linux unit tests (CI)**: `launcher` core tests (GCC and Clang with
+  `-Wall -Wextra -Wpedantic -Werror`) and `plugins` CTest suite (`webdav`,
+  `print_relay`, `mic_bridge`, `driver_manager`, `curtain`, `remoteapp`).
+- **Linux end-to-end integration tests**: real Moonlight bulk worker, real
+  Sunshine bulk server code, and real SecondDesk helpers tested together for
+  two-way clipboard, 60 MB file transfer each way, 12 concurrent downloads,
+  7 MB print job, microphone byte stream, and reconnect.
+- **Windows CI (`windows-build-and-test`, `windows-installer-smoke`)**:
+  - Builds launcher and all plugins with MSVC `/W4`, runs both CTest suites,
+    and runs `SecondDeskLauncher.exe --ui-test` (uploading screenshots as an
+    artifact).
+  - Verifies pinned engine SHA-256 digests (`engines.lock`), compiles the
+    installer, and proves a missing engine fails compilation.
+  - Runs `scripts/test-windows-install.ps1`: silent install/uninstall for
+    Workstation, Client Only, Host Only, upgrade override preservation, and
+    Host with `host_sharing` off; checks `Moonlight.exe --version`,
+    `https://127.0.0.1:47990`, installed `--ui-test`, installed print helper
+    (3 MB PDF unchanged), shared-folder upload/download, and microphone
+    helpers staying running without an audio device.
+- **Lean 4 (`formal/`)**: checks small abstract models (clipboard filtering,
+  AIMD bounds, mouse hover-settle, WebDAV path rules, backoff) with
+  `AxiomCheck` confirming no `sorry` or custom axioms. These proofs do not
+  verify the C++ code.
+- **Not yet tested**: two real PCs, real monitors (rotation, mixed HDR),
+  latency, Windows WebClient drive mapping, a real physical printer, audible
+  microphone sound through a virtual audio cable, and UI pairing end to end.
 
-- **Clipboard transport**: encrypted control V2 message type `0x5505`, 28-byte
-  cleartext-header payload header (version, flags, transfer id, format id,
-  total bytes, chunk offset, then at most 16 KiB data). Flags `START=1`,
-  `END=2`, `ACK=4`, `ABORT=8`; even transfer ids host -> client, odd
-  client -> host; bounded in-flight bytes; contiguous offsets; temporary-file
-  assembly for large transfers and archives.
-- **Representations**: kinds 1-7 base formats, kinds 8-9 extended (SVG, XML
-  Spreadsheet). Capability flags gate extended formats: `LI_FF_CLIPBOARD_V1`
-  / `ML_FF_CLIPBOARD_V1`, plus
-  `LI_FF_CLIPBOARD_EXT_FORMATS_V1 = 0x00400000` and
-  `ML_FF_CLIPBOARD_EXT_FORMATS_V1 = 0x00000040`. Peers without the extended
-  bit receive only base kinds (RC3/RC4 compatible). Receivers skip unknown
-  future kinds with bounds validation instead of dropping the whole snapshot.
-- **ACL/echo/staging**: per-client clipboard permission (`Off`,
-  `HostToClientOnly`, `Bidirectional`), sequence-based echo suppression,
-  and <= 4 MiB in-memory staging fast path; larger data and archives stage to
-  `%TEMP%` with SHA-256 validation.
-- **Combined display**: DXGI Desktop Duplication composes all host outputs
-  into one encoded frame; Moonlight spans a single borderless window across
-  local displays and uses relative mouse input. Invalid/cloned/overlapping or
-  rotated layouts fail explicitly rather than silently dropping monitors.
-- **Video control**: AIMD bitrate controller (`x0.85` on sustained loss with
-  cooldown, additive +5% recovery after clean windows, floor bounds) and
-  static-screen refinement tracker (max two extra encodes, motion resets).
-- **Mouse hover settle**: unreliable absolute hover moves are followed by a
-  single reliable settle move after ~40 ms; button presses flush exact
-  reliable coordinates first.
+## 10. Build and test commands
 
-## 7. Unified installer design
+### Launcher
 
-`installer/SecondDesk.iss` (Inno Setup 6.3+) implements:
+```bash
+cmake -S launcher -B build/launcher -DCMAKE_BUILD_TYPE=Release
+cmake --build build/launcher --parallel
+ctest --test-dir build/launcher --output-on-failure
+```
 
-- Role page after directory selection: Workstation, Client Only, Host Only.
-  Role drives `[Files]` `Check:` functions and is stored in
-  `HKLM\Software\SecondDesk\Role`. `/ROLE=workstation|client|host` supports
-  unattended installs and skips the page.
-- `PayloadDir` defaults to `..\dist\windows`. Compile-time checks reject every
-  missing launcher, plugin, Moonlight, or Sunshine payload. There is no skip
-  flag or bypass. CI downloads all four locked engine assets and verifies
-  their SHA-256 before compilation. A negative CI build removes Moonlight and
-  requires compilation to fail.
-- Payload layout: launcher at `{app}`, both Moonlight architectures in the
-  staged payload, matching machine architecture under `{app}\client`, Sunshine
-  MSIs under `{app}\host\sunshine`, helpers under `{app}\tools`, and legal
-  files under `{app}\licenses`.
-- Portable mode: staging strips Moonlight's `portable.dat`, and install deletes
-  any old marker. `app/main.cpp` redirects QSettings to the current directory
-  when this marker exists. The launcher's current directory is `{app}\client`,
-  so retaining it would write under Program Files and divide settings from an
-  existing install. Standard per-user settings are the required behavior.
-- Host service installation: `msiexec /i <arch MSI> /qn /norestart` run after
-  files copy; MSI deferred custom actions register/start the isolated
-  `SunshineService` LocalSystem service. Arch selection uses ARM64 process
-  environment variables.
-- Driver add-ons: unchecked task tree; each selected add-on allowed on the
-  role launches `SecondDeskDriverManager.exe --mere-aggregate --role <role>
-  --select <id>` (one `--select` per invocation), and the group task alone
-  opens the catalog without `--select`.
-- Uninstall: runs `msiexec /x` on the matching MSI before files are removed.
-  Host install and uninstall failures are errors, with MSI logs preserved.
-- Post-install: optional launch of `SecondDeskLauncher.exe`.
-- Windows CI: silently installs each role separately. It checks payload files,
-  `Moonlight.exe --version`, service registration, HTTPS response, launcher
-  lifetime, silent uninstall, and service removal. Failure logs are artifacts.
+### Plugins
 
-## 8. Lean 4 formal verification scope
+```bash
+cmake -S plugins -B build/plugins -DCMAKE_BUILD_TYPE=Release
+cmake --build build/plugins --parallel
+ctest --test-dir build/plugins --output-on-failure
+```
 
-`formal/` is a self-contained Lean 4.37.1 project (no Mathlib) whose default
-targets build `SecondDesk` and `AxiomCheck`.
+### Helper CLI reference
 
-Modules and invariants:
+| Tool | Primary flags |
+|---|---|
+| `SecondDeskWebDav.exe` | `--root DIR --port 8090 (--token TOKEN \| --token-stdin \| --user USER (--password PASS \| --password-stdin))` |
+| `SecondDeskPrintRelay.exe` | Host: `--host --spool-dir DIR --connect HOST:PORT (--token TOKEN \| --token-stdin)`; Client: `--client --bind ADDR:PORT (--token TOKEN \| --token-stdin) [--print \| --output-dir DIR]` |
+| `SecondDeskMicBridge.exe` | Client: `--client --connect HOST:PORT [--wait]`; Host: `--host --bind ADDR:PORT` |
+| `SecondDeskDriverManager.exe` | `--mere-aggregate --role workstation\|client\|host [--select ID] [--install-file PATH --sha256 HEX]` |
+| `SecondDeskCurtain.exe` | `--parent-pid PID` |
 
-| Module | Modeled behavior | Key theorems |
-|---|---|---|
-| `SecondDesk/ClipboardProtocol.lean` | Representation kinds, extended-format filtering, skip-unknown parsing, sequence echo suppression, ACL, flight-window pump | `filterForPeer_rc3_compat`, `parseSkipUnknown_preserves_known`, `no_echo_after_remote_apply`, `acl_off_blocks_all`, `acl_readonly_blocks_client_write`, `pump_preserves_flight_bound`, `pump_strictly_advances_or_blocks` |
-| `SecondDesk/VideoControl.lean` | AIMD bitrate bounds and clean-window recovery; static refinement max 2 repeats | `zero_loss_preserves_target`, `aimd_step_preserves_bounds`, `aimd_trace_preserves_bounds`, `refinement_count_le_two`, `refinement_stops_after_two`, `motion_resets_refinement` |
-| `SecondDesk/MouseProtocol.lean` | Hover/drag/click/settle state machine on `CTRL_CHANNEL_MOUSE` | `drag_move_always_reliable`, `click_flushes_exact_reliable_coords_first`, `settle_clears_pending_and_emits_exact_coords` |
-| `SecondDesk/MstscExtensions.lean` | WebDAV path segment normalization, reconnect exponential backoff, privacy curtain lifecycle | `normalizePath_no_parent_escape`, `backoff_bounded`, `user_cancel_terminates`, `teardown_always_restores` |
+### Unified installer (Windows)
 
-`AxiomCheck.lean` uses `Lean.Util.CollectAxioms` to verify every key theorem
-depends only on standard Lean axioms (`propext`, `Quot.sound`,
-`Classical.choice`) and never `sorryAx` or a custom `axiom`; it also prints
-`#print axioms` for each theorem. CI builds both targets and fails if any
-`sorry`/`sorryAx` token, custom `axiom` declaration, or disallowed axiom
-appears.
+```bat
+python scripts\stage_engines.py --lock engines.lock --dest dist\windows
+iscc installer\SecondDesk.iss
+```
 
-Scope boundary: the proofs verify protocol/state invariants of abstract
-models, not full C++ semantics, compiler code generation, Win32 API behavior,
-or GPU/driver correctness. Native Win32 clipboard tests, C++ unit/integration
-tests, Lean proofs, and live two-PC runs are complementary evidence.
+### Lean 4 models
 
-## 9. Limits and security notes
+```bash
+cd formal
+lake build
+lake build AxiomCheck
+```
 
-- No desktop-Windows multi-user RDS; that requires Windows Server RDS and is
-  blocked by desktop EULA/kernel behavior.
-- No locked-host independent session. `Win+L` switches to Winlogon; the
-  curtain/virtual-display path requires an unlocked logged-in session.
-- Drive, print, and microphone redirection are not available in the launcher.
-  Their low-level helpers need the bulk connection to work across PCs.
-- Phase 3 drivers require their own signed drivers and licenses. SecondDesk
-  enforces role direction and SHA-256 verification and displays license/source
-  URLs, but does not sign or relicense third-party drivers.
-- Loopback WebDAV is intended for local WebClient mounting or an explicit
-  tunnel. It is not an internet-facing file server.
-- Clipboard supports documented formats only; OLE object graphs, virtual
-  files, private formats, ACLs/ADS/reparse points in archives are rejected or
-  not preserved.
-- Live hardware validation of latency, loss adaptation, GPU multi-monitor
-  composition, and real clipboard applications remains required before
-  deployment claims.
+### Rebase thin forks
+
+```bash
+scripts/rebase-upstream.sh --check
+scripts/rebase-upstream.sh --rebase
+```

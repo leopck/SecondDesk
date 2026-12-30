@@ -3,7 +3,6 @@
 #include "core/hotkey_manager.h"
 #include "core/ini.h"
 #include "core/launcher_config.h"
-#include "core/plugin_registry.h"
 #include "core/png_writer.h"
 #include "core/profile_manager.h"
 #include "core/service_session.h"
@@ -575,185 +574,14 @@ void testSunshineController() {
     CHECK_EQ(error, std::string());
 }
 
-void testPluginRegistry() {
-    PluginRegistry registry;
-    CHECK_EQ(registry.plugins().size(), static_cast<std::size_t>(5));
-    CHECK_EQ(registry.drivers().size(), static_cast<std::size_t>(4));
-
-    // Unique ids and non-empty metadata.
-    for (std::size_t i = 0; i < registry.plugins().size(); ++i) {
-        const PluginTool& tool = registry.plugins()[i];
-        CHECK_TRUE(!tool.id.empty());
-        CHECK_TRUE(!tool.displayName.empty());
-        CHECK_TRUE(!tool.executable.empty());
-        CHECK_TRUE(!tool.summary.empty());
-        CHECK_TRUE(!tool.usage.empty());
-        CHECK_TRUE(!tool.limitation.empty());
-        CHECK_TRUE(tool.executable.find(".exe") != std::string::npos);
-        for (std::size_t j = i + 1; j < registry.plugins().size(); ++j) {
-            CHECK_TRUE(tool.id != registry.plugins()[j].id);
-        }
-    }
-    for (std::size_t i = 0; i < registry.drivers().size(); ++i) {
-        const DriverAddon& driver = registry.drivers()[i];
-        CHECK_TRUE(!driver.id.empty());
-        CHECK_TRUE(!driver.displayName.empty());
-        CHECK_TRUE(driver.upstreamUrl.rfind("https://github.com/", 0) == 0);
-        CHECK_TRUE(!driver.licenseName.empty());
-        CHECK_TRUE(!driver.sourceUrl.empty());
-        CHECK_TRUE(!driver.bundled);
-        CHECK_TRUE(!driver.summary.empty());
-        for (std::size_t j = i + 1; j < registry.drivers().size(); ++j) {
-            CHECK_TRUE(driver.id != registry.drivers()[j].id);
-        }
-    }
-
-    // Phases 2, 3, and 4 are represented.
-    bool hasPhase2 = false;
-    bool hasPhase3 = false;
-    bool hasPhase4 = false;
-    for (const PluginTool& tool : registry.plugins()) {
-        hasPhase2 = hasPhase2 || tool.phase == PluginPhase::Phase2;
-        hasPhase3 = hasPhase3 || tool.phase == PluginPhase::Phase3;
-        hasPhase4 = hasPhase4 || tool.phase == PluginPhase::Phase4;
-    }
-    CHECK_TRUE(hasPhase2);
-    CHECK_TRUE(hasPhase3);
-    CHECK_TRUE(hasPhase4);
-
-    CHECK_TRUE(registry.findPlugin("webdav-bridge") != nullptr);
-    CHECK_TRUE(registry.findPlugin("print-relay") != nullptr);
-    CHECK_TRUE(registry.findPlugin("mic-bridge") != nullptr);
-    CHECK_TRUE(registry.findPlugin("driver-manager") != nullptr);
-    CHECK_TRUE(registry.findPlugin("curtain-mode") != nullptr);
-    CHECK_TRUE(registry.findPlugin("remoteapp") == nullptr);
-    CHECK_TRUE(!registry.findPlugin("webdav-bridge")->launchable);
-    CHECK_TRUE(!registry.findPlugin("print-relay")->launchable);
-    CHECK_TRUE(!registry.findPlugin("mic-bridge")->launchable);
-    CHECK_TRUE(registry.findPlugin("driver-manager")->launchable);
-    CHECK_TRUE(registry.findPlugin("curtain-mode")->launchable);
-    CHECK_TRUE(registry.findPlugin("missing") == nullptr);
-    CHECK_TRUE(registry.findDriver("usbipd-win") != nullptr);
-    CHECK_TRUE(registry.findDriver("usbip-win2") != nullptr);
-    CHECK_TRUE(registry.findDriver("sudovda") != nullptr);
-    CHECK_TRUE(registry.findDriver("winfsp") != nullptr);
-    CHECK_TRUE(registry.findDriver("missing") == nullptr);
-
-    // Role rules and USB/IP direction enforcement.
-    CHECK_TRUE(roleIncludesClient(InstallRole::Workstation));
-    CHECK_TRUE(roleIncludesHost(InstallRole::Workstation));
-    CHECK_TRUE(roleIncludesClient(InstallRole::ClientOnly));
-    CHECK_TRUE(!roleIncludesHost(InstallRole::ClientOnly));
-    CHECK_TRUE(!roleIncludesClient(InstallRole::HostOnly));
-    CHECK_TRUE(roleIncludesHost(InstallRole::HostOnly));
-
-    // DriverManager allow matrix (client / host / workstation):
-    //   sudovda      no / yes / yes
-    //   usbipd-win   yes / no / no
-    //   usbip-win2   no / yes / no
-    //   winfsp       yes / no / yes
-    CHECK_TRUE(!registry.driverAllowedOnRole("sudovda", InstallRole::ClientOnly));
-    CHECK_TRUE(registry.driverAllowedOnRole("sudovda", InstallRole::HostOnly));
-    CHECK_TRUE(registry.driverAllowedOnRole("sudovda", InstallRole::Workstation));
-    CHECK_TRUE(registry.driverAllowedOnRole("usbipd-win", InstallRole::ClientOnly));
-    CHECK_TRUE(!registry.driverAllowedOnRole("usbipd-win", InstallRole::HostOnly));
-    CHECK_TRUE(!registry.driverAllowedOnRole("usbipd-win", InstallRole::Workstation));
-    CHECK_TRUE(!registry.driverAllowedOnRole("usbip-win2", InstallRole::ClientOnly));
-    CHECK_TRUE(registry.driverAllowedOnRole("usbip-win2", InstallRole::HostOnly));
-    CHECK_TRUE(!registry.driverAllowedOnRole("usbip-win2", InstallRole::Workstation));
-    CHECK_TRUE(registry.driverAllowedOnRole("winfsp", InstallRole::ClientOnly));
-    CHECK_TRUE(!registry.driverAllowedOnRole("winfsp", InstallRole::HostOnly));
-    CHECK_TRUE(registry.driverAllowedOnRole("winfsp", InstallRole::Workstation));
-    CHECK_TRUE(!registry.driverAllowedOnRole("unknown", InstallRole::Workstation));
-
-    CHECK_EQ(registry.driversForRole(InstallRole::ClientOnly).size(), static_cast<std::size_t>(2));
-    CHECK_EQ(registry.driversForRole(InstallRole::HostOnly).size(), static_cast<std::size_t>(2));
-    CHECK_EQ(registry.driversForRole(InstallRole::Workstation).size(), static_cast<std::size_t>(2));
-    CHECK_TRUE(registry.pluginsForRole(InstallRole::HostOnly).size() ==
-               registry.plugins().size());
-    CHECK_TRUE(registry.pluginsForRole(InstallRole::ClientOnly).size() <
-               registry.plugins().size());
-
-    // Role parsing.
+void testInstallRoleParsing() {
     CHECK_TRUE(parseInstallRole("workstation") == InstallRole::Workstation);
     CHECK_TRUE(parseInstallRole("CLIENT") == InstallRole::ClientOnly);
     CHECK_TRUE(parseInstallRole("host-only") == InstallRole::HostOnly);
     CHECK_TRUE(!parseInstallRole("bogus").has_value());
+    CHECK_EQ(installRoleToString(InstallRole::Workstation), std::string_view("workstation"));
     CHECK_EQ(installRoleToString(InstallRole::ClientOnly), std::string_view("client"));
-
-    // Driver manager command line construction.
-    std::vector<std::string> args;
-    std::string error;
-    // SecondDeskDriverManager accepts one --select per invocation.
-    CHECK_TRUE(!registry.buildDriverManagerArguments(
-        InstallRole::Workstation, {"sudovda", "winfsp"}, args, &error));
-    CHECK_TRUE(!error.empty());
-    CHECK_TRUE(args.empty());
-    CHECK_TRUE(registry.buildDriverManagerArguments(
-        InstallRole::Workstation, {"sudovda"}, args, &error));
-    CHECK_EQ(args.size(), static_cast<std::size_t>(5));
-    CHECK_EQ(args[0], std::string("--mere-aggregate"));
-    CHECK_EQ(args[1], std::string("--role"));
-    CHECK_EQ(args[2], std::string("workstation"));
-    CHECK_EQ(args[3], std::string("--select"));
-    CHECK_EQ(args[4], std::string("sudovda"));
-    CHECK_TRUE(registry.buildDriverManagerArguments(
-        InstallRole::Workstation, {"winfsp"}, args, &error));
-    CHECK_EQ(args.size(), static_cast<std::size_t>(5));
-    CHECK_EQ(args[4], std::string("winfsp"));
-
-    // USB/IP direction is strict: USB add-ons require Client Only / Host Only.
-    CHECK_TRUE(!registry.buildDriverManagerArguments(
-        InstallRole::HostOnly, {"usbipd-win"}, args, &error));
-    CHECK_TRUE(!error.empty());
-    CHECK_TRUE(args.empty());
-    CHECK_TRUE(!registry.buildDriverManagerArguments(
-        InstallRole::ClientOnly, {"usbip-win2"}, args, &error));
-    CHECK_TRUE(!registry.buildDriverManagerArguments(
-        InstallRole::Workstation, {"usbipd-win"}, args, &error));
-    CHECK_TRUE(!registry.buildDriverManagerArguments(
-        InstallRole::Workstation, {"usbip-win2"}, args, &error));
-    CHECK_TRUE(!registry.buildDriverManagerArguments(
-        InstallRole::ClientOnly, {"sudovda"}, args, &error));
-    CHECK_TRUE(!registry.buildDriverManagerArguments(
-        InstallRole::HostOnly, {"winfsp"}, args, &error));
-    CHECK_TRUE(!registry.buildDriverManagerArguments(
-        InstallRole::Workstation, {"no-such-driver"}, args, &error));
-    CHECK_TRUE(registry.buildDriverManagerArguments(InstallRole::ClientOnly, {}, args, &error));
-    CHECK_EQ(args.size(), static_cast<std::size_t>(3));
-    CHECK_TRUE(registry.buildDriverManagerArguments(
-        InstallRole::ClientOnly, {"usbipd-win"}, args, &error));
-    CHECK_EQ(args.size(), static_cast<std::size_t>(5));
-    CHECK_TRUE(registry.buildDriverManagerArguments(
-        InstallRole::HostOnly, {"usbip-win2"}, args, &error));
-    CHECK_EQ(args.size(), static_cast<std::size_t>(5));
-    CHECK_EQ(registry.driverManagerCommandLine(InstallRole::ClientOnly, {"usbipd-win"}),
-             std::string("--mere-aggregate --role client --select usbipd-win"));
-    CHECK_EQ(registry.driverManagerCommandLine(InstallRole::HostOnly, {"usbipd-win"}),
-             std::string());
-    CHECK_EQ(registry.driverManagerCommandLine(InstallRole::Workstation, {"sudovda"}),
-             std::string("--mere-aggregate --role workstation --select sudovda"));
-
-    // Tool availability check.
-    std::string queriedPath;
-    auto exists = [&queriedPath](const std::string& path) {
-        queriedPath = path;
-        return path.find("SecondDeskWebDav.exe") != std::string::npos;
-    };
-    const PluginTool* webdav = registry.findPlugin("webdav-bridge");
-    CHECK_TRUE(webdav != nullptr);
-    if (webdav != nullptr) {
-        CHECK_TRUE(PluginRegistry::isToolAvailable(*webdav, "C:/Program Files/SecondDesk/tools", exists));
-        CHECK_TRUE(queriedPath.find("SecondDeskWebDav.exe") != std::string::npos);
-    }
-    const PluginTool* printRelay = registry.findPlugin("print-relay");
-    CHECK_TRUE(printRelay != nullptr);
-    if (printRelay != nullptr) {
-        CHECK_TRUE(!PluginRegistry::isToolAvailable(*printRelay, "C:/Program Files/SecondDesk/tools", exists));
-    }
-    if (webdav != nullptr) {
-        CHECK_TRUE(!PluginRegistry::isToolAvailable(*webdav, "dir", {}));
-    }
+    CHECK_EQ(installRoleToString(InstallRole::HostOnly), std::string_view("host"));
 }
 
 bool hasFlag(const std::vector<std::string>& args, std::string_view flag) {
@@ -1324,7 +1152,7 @@ int main() {
         testProfileManager();
         testHotkeyManager();
         testSunshineController();
-        testPluginRegistry();
+        testInstallRoleParsing();
         testStreamCommandLines();
         testComputerStoreEditing();
         testConfigMigrationAndCorruption();

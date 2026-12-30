@@ -13,7 +13,6 @@ add_library(seconddesk_launcher_core STATIC
     src/core/hotkey_manager.cpp
     src/core/ini.cpp
     src/core/launcher_config.cpp
-    src/core/plugin_registry.cpp
     src/core/png_writer.cpp
     src/core/profile_manager.cpp
     src/core/service_session.cpp

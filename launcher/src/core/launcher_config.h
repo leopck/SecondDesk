@@ -4,11 +4,21 @@
 #include "core/hotkey_manager.h"
 #include "core/profile_manager.h"
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace seconddesk::core {
+
+enum class InstallRole {
+    Workstation,
+    ClientOnly,
+    HostOnly,
+};
+
+std::string_view installRoleToString(InstallRole role);
+std::optional<InstallRole> parseInstallRole(std::string_view text);
 
 // Complete portable representation of launcher.ini with migration from RC6 and
 // earlier RC7 files, plus resilient recovery from corrupted files.

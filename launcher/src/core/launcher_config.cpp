@@ -2,7 +2,38 @@
 
 #include "core/ini.h"
 
+#include <cctype>
+
 namespace seconddesk::core {
+
+std::string_view installRoleToString(InstallRole role) {
+    switch (role) {
+        case InstallRole::Workstation:
+            return "workstation";
+        case InstallRole::ClientOnly:
+            return "client";
+        case InstallRole::HostOnly:
+            return "host";
+    }
+    return "workstation";
+}
+
+std::optional<InstallRole> parseInstallRole(std::string_view text) {
+    std::string value = trimText(text);
+    for (char& c : value) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    if (value == "workstation" || value == "both" || value == "client+host") {
+        return InstallRole::Workstation;
+    }
+    if (value == "client" || value == "client-only" || value == "clientonly") {
+        return InstallRole::ClientOnly;
+    }
+    if (value == "host" || value == "host-only" || value == "hostonly") {
+        return InstallRole::HostOnly;
+    }
+    return std::nullopt;
+}
 namespace {
 
 bool hasNullByte(std::string_view text) {
