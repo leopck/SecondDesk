@@ -22,18 +22,18 @@
     {
       "id": "sunshine-amd64",
       "repository": "leopck/Sunshine",
-      "release": "productivity-v0.1.0-rc7.2",
+      "release": "productivity-v0.1.0-rc7.3",
       "asset": "Sunshine-Windows-AMD64-installer.msi",
-      "sha256": "ebfc40accf87dcd155dddc17e76fdac4bcb39f453c7588e5a41da44c3ecb56e1",
+      "sha256": "dca910571b212d4fb2c4bef3468b179a40b1732122db3154c418ed240f1069c2",
       "kind": "file",
       "destination": "sunshine/Sunshine-Windows-AMD64-installer.msi"
     },
     {
       "id": "sunshine-arm64",
       "repository": "leopck/Sunshine",
-      "release": "productivity-v0.1.0-rc7.2",
+      "release": "productivity-v0.1.0-rc7.3",
       "asset": "Sunshine-Windows-ARM64-installer.msi",
-      "sha256": "489ec7c533b3073ea1fa3ffe9753754e208c79ac8fd5dee0cf70dfca80b94957",
+      "sha256": "d122f70683151128b9706e821968cc7c98dcc1bf36529f0367de8db2b2db3395",
       "kind": "file",
       "destination": "sunshine/Sunshine-Windows-ARM64-installer.msi"
     }

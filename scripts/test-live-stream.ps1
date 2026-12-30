@@ -127,7 +127,12 @@ try {
         @(Get-ChildItem $printed -Filter *.pdf).Count -eq 1 -and -not (Test-Path (Join-Path $spool 'page.pdf'))
     } 20
 
-    Set-Clipboard -Value ('live clipboard ' + (Get-Random))
+    # Formatted text: the host runs as SYSTEM, which cannot read the HTML part by itself.
+    Add-Type -AssemblyName System.Windows.Forms
+    $copy = New-Object System.Windows.Forms.DataObject
+    $copy.SetText('short text')
+    $copy.SetText(('<b>formatted</b>' * 500), 'Html')
+    [System.Windows.Forms.Clipboard]::SetDataObject($copy, $true, 10, 100)
     Start-Sleep -Seconds 5
     if ($stream.HasExited) { throw "The stream ended by itself with $($stream.ExitCode)." }
 
@@ -140,6 +145,11 @@ try {
     Write-Host "clipboard: $($clipboard.Value)"
     if (-not $clipboard.Success -or [int]$clipboard.Groups[1].Value -lt 1 -or [int]$clipboard.Groups[1].Value -gt 10) {
         throw 'The clipboard change was not sent once through the session.'
+    }
+    $bytes = [regex]::Match($log, 'Clipboard manager: .*bytes sent (\d+)')
+    Write-Host "clipboard bytes sent by the host: $($bytes.Groups[1].Value)"
+    if (-not $bytes.Success -or [int]$bytes.Groups[1].Value -lt 8000) {
+        throw 'The host sent only the plain text, not the formatting.'
     }
     Write-Host 'The live session test passed.'
 }
