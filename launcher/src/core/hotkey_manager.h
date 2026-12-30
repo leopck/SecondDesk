@@ -107,4 +107,32 @@ private:
     std::string presetId_;
 };
 
+struct RecordedKeyInput {
+    bool ctrl = false;
+    bool alt = false;
+    bool shift = false;
+    bool win = false;
+    std::string keyName;  // empty when only modifier keys are down
+};
+
+struct HotkeyRecordResult {
+    bool complete = false;
+    bool valid = false;
+    bool conflict = false;
+    HotkeyAction conflictingAction = HotkeyAction::Count;
+    HotkeyChord chord;
+    std::string formatted;
+    std::string message;
+};
+
+// Evaluates a key press during shortcut recording and reports validation errors
+// or conflicts against other actions.
+HotkeyRecordResult evaluateRecordedKey(const HotkeyManager& manager,
+                                       HotkeyAction targetAction,
+                                       const RecordedKeyInput& input);
+
+// Maps a Windows Virtual-Key code (VK_*) to a canonical hotkey key name.
+// Returns empty string for modifier keys or unsupported keys.
+std::string virtualKeyToHotkeyName(std::uint32_t vkCode);
+
 }  // namespace seconddesk::core

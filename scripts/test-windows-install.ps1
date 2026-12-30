@@ -73,6 +73,44 @@ function Test-Launcher {
     )
     $launcherPath = Join-Path $InstallDir 'SecondDeskLauncher.exe'
     Assert-File $launcherPath
+
+    # 1. Run --ui-test from the installed copy before normal startup so we can
+    #    also confirm it never creates or alters user settings.
+    $userIni = Join-Path $env:LOCALAPPDATA 'SecondDesk\launcher.ini'
+    $iniExistedBefore = Test-Path -LiteralPath $userIni
+    $iniBeforeWrite = if ($iniExistedBefore) { (Get-Item -LiteralPath $userIni).LastWriteTimeUtc } else { $null }
+
+    $uiDir = Join-Path $logDir "ui-test-$Role"
+    New-Item -ItemType Directory -Force -Path $uiDir | Out-Null
+    $uiProc = Start-Process -FilePath $launcherPath -ArgumentList @('--ui-test', $uiDir) `
+        -WorkingDirectory $InstallDir -Wait -PassThru
+    $reportPath = Join-Path $uiDir 'ui-test-report.txt'
+    if (Test-Path -LiteralPath $reportPath) {
+        Get-Content -LiteralPath $reportPath | Write-Host
+    }
+    if ($uiProc.ExitCode -ne 0) {
+        throw "Installed launcher --ui-test failed for role $Role with exit code $($uiProc.ExitCode)."
+    }
+    foreach ($place in 'computers', 'thispc', 'settings') {
+        foreach ($theme in 'dark', 'light') {
+            foreach ($scale in '100', '150') {
+                $png = Join-Path $uiDir "${place}_${theme}_${scale}pct.png"
+                Assert-File $png
+                if ((Get-Item -LiteralPath $png).Length -lt 100) {
+                    throw "UI test screenshot is unexpectedly small: $png"
+                }
+            }
+        }
+    }
+    if (-not $iniExistedBefore -and (Test-Path -LiteralPath $userIni)) {
+        throw "Launcher --ui-test unexpectedly created user settings at $userIni"
+    }
+    if ($iniExistedBefore -and (Get-Item -LiteralPath $userIni).LastWriteTimeUtc -ne $iniBeforeWrite) {
+        throw "Launcher --ui-test unexpectedly modified user settings at $userIni"
+    }
+    Write-Host "Installed launcher --ui-test passed for role $Role"
+
+    # 2. Confirm normal interactive launch remains running cleanly.
     $launcher = Start-Process -FilePath $launcherPath -WorkingDirectory $InstallDir -PassThru
     try {
         Start-Sleep -Seconds 5

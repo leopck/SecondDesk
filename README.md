@@ -35,44 +35,47 @@ unprivileged user session. The launcher never runs as `SYSTEM` or
 
 ## Quick start (Windows)
 
-1. Run `SecondDesk-Setup-<version>.exe` and choose a role.
-2. Start **SecondDeskLauncher** from the Start menu.
-3. On the host PC, open **Host Service** in the launcher or the Sunshine Web
-   UI at `https://127.0.0.1:47990`. Pair a client from Moonlight.
-4. On the client PC, open **Connect**, enter the host address, IP, or UUID,
-   pick a profile, then click **Launch Moonlight**, **Pair with Host**, or
-   **Quick Stream Desktop**.
-5. Open **Profiles & Hotkeys** to tune the active profile or remap hotkeys.
+1. Run `SecondDesk-Setup-<version>.exe` and choose a role. On a host PC, you
+   can also check the optional local HTTP shared-folder task (sets Windows
+   WebClient `BasicAuthLevel=2` and restores the previous value on uninstall).
+2. Start **SecondDesk** from the Start menu.
+3. On the computer you want to reach, open **This PC**, turn on
+   **Allow connections to this PC**, and use **Approve a new device** when
+   pairing.
+4. On your local computer, open **Computers**, click **+ Add computer**, click
+   **Pair** to show a 4-digit PIN, enter that PIN on the other PC, then pick
+   **Displays**, **Quality**, and any sharing switches and click **Connect**.
+5. Open **Settings** to record shortcuts by pressing keys, tune quality, pick
+   your shared folder, or view licenses.
 
-## Launcher views
+## Launcher places
 
-`SecondDeskLauncher.exe` is a native Win32 dark-mode desktop application. It
-is built as `asInvoker` (unprivileged) and has five views:
+`SecondDeskLauncher.exe` is a native Win32 desktop app (`asInvoker`,
+per-monitor DPI, dark and light theme following Windows, keyboard and screen
+reader support) with three places in one window:
 
-- **Connect** - host address, active profile pills, Moonlight executable
-  lookup/browse, **Launch Moonlight**, **Pair with Host**, and **Quick Stream
-  Desktop**. Quick Stream maps the active profile to Moonlight's
-  `stream <host> <app>` CLI options. It passes the saved hotkeys with
-  `--hotkeys` for that stream only.
-- **Host Service** - shows `SunshineService` SCM state, local HTTPS
-  reachability, and version/detail. Offers Start/Stop/Restart, Open Host Web
-  UI, Open Config Folder, and Refresh. If Windows denies SCM control to the
-  unprivileged user, the launcher asks for UAC consent for a narrow elevated
-  helper (`--service-action start|stop|restart`) instead of elevating the GUI.
-- **Profiles & Hotkeys** - edits the built-in `Productivity 4:4:4` and
-  `Gaming Low-Latency` profiles, edits hotkey presets and custom chords, and
-  detects duplicate chords. The launcher keeps these settings in its own INI
-  file. It does not export a Moonlight configuration file.
-- **mstsc Bridges** - lists the helper executables installed under `tools/`.
-  Drive, print, and microphone actions say **Not available yet** until the
-  encrypted bulk connection supplies their tunnel. Driver Manager and Privacy
-  Curtain can still start.
-- **Driver Add-Ons** - lists the optional signed third-party drivers filtered
-  by role. These entries only launch official installers that you download
-  yourself. They do not download or bundle a driver. The launcher also shows
-  the catalog and license notices through `SecondDeskDriverManager.exe`.
+- **Computers** - saved computer cards (name, address, last used, **Connect**,
+  **Pair**, **Rename**, **Remove**), **+ Add computer**, large in-window
+  pairing PIN, and a compact options row for **Displays** (*All my monitors* /
+  *One big desktop* / *One monitor*), **Quality** (*Work* / *Game* / *Custom*),
+  and switches for **Shared folder**, **Printer**, and **Microphone**. During a
+  session, the window shows live readiness from `PRODUCTIVITY_SERVICE` lines
+  and a **Copy connect command** button for the shared folder. Closing the
+  window during a session asks nothing and keeps the session open.
+- **This PC** - one switch (**Allow connections to this PC**) that starts or
+  stops the host service via the narrow elevated `--service-action` helper when
+  needed, plain-word health status, **Approve a new device** (opens the host
+  PIN page at `https://127.0.0.1:47990/pin`), and start/stop controls for the
+  host-side printer and microphone helpers (noting that the microphone helper
+  needs a virtual audio cable on the remote PC).
+- **Settings** - four tabs: **Shortcuts** (all 12 shortcuts, record by pressing
+  keys, conflict messages, Simple preset default), **Quality** (resolution,
+  fps, bitrate, color and latency flags), **Shared folder** (folder choice and
+  mount steps), and **About & Licenses** (GPLv3 attribution, licenses, optional
+  drivers, privacy curtain, and advanced client path).
 
-Launcher settings are stored in `%LOCALAPPDATA%\SecondDesk\launcher.ini`.
+Settings live in `%LOCALAPPDATA%\SecondDesk\launcher.ini`. Older RC6 and RC7
+files migrate without losing saved profiles, hosts, or shortcuts.
 
 ## Built-in profiles
 
@@ -199,16 +202,16 @@ SecondDesk.
   topmost curtain windows and monitor power-off while virtual displays remain
   capturable. A parent-PID watchdog and RAII teardown always restore monitors.
 
-### Low-level helper CLI reference
+### Helper CLI reference
 
-The first three commands are for manual helper testing only. They are not
-available as launcher redirection features.
+The launcher starts enabled helpers on loopback inside a Windows Job Object and
+passes fresh random tokens on stdin so secrets never appear on command lines.
 
 | Tool | Primary flags |
 |---|---|
-| `SecondDeskWebDav.exe` | `--root DIR --port 8090 --token TOKEN [--user USER --password PASS]` |
-| `SecondDeskPrintRelay.exe` | Host: `--host --spool-dir DIR --connect HOST:PORT --token TOKEN`; Client: `--client --bind ADDR:PORT --token TOKEN [--print \| --output-dir DIR]` |
-| `SecondDeskMicBridge.exe` | Client: `--client --connect HOST:PORT [--transport udp\|tcp] [--mute]`; Host: `--host --bind ADDR:PORT [--transport udp\|tcp]` |
+| `SecondDeskWebDav.exe` | `--root DIR --port 8090 (--token TOKEN \| --token-stdin \| --user USER (--password PASS \| --password-stdin))` |
+| `SecondDeskPrintRelay.exe` | Host: `--host --spool-dir DIR --connect HOST:PORT (--token TOKEN \| --token-stdin)`; Client: `--client --bind ADDR:PORT (--token TOKEN \| --token-stdin) [--print \| --output-dir DIR]` |
+| `SecondDeskMicBridge.exe` | Client: `--client --connect HOST:PORT [--transport udp\|tcp] [--mute] [--wait]`; Host: `--host --bind ADDR:PORT [--transport udp\|tcp]` |
 | `SecondDeskDriverManager.exe` | `--mere-aggregate --role workstation\|client\|host [--select ID] [--install-file PATH --sha256 HEX]` |
 | `SecondDeskCurtain.exe` | `--parent-pid PID` |
 

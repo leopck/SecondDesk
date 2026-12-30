@@ -202,6 +202,50 @@ std::string_view captureSysKeysToString(CaptureSysKeysMode mode) {
     return "fullscreen";
 }
 
+std::string_view displayModeToString(DisplayMode mode) {
+    switch (mode) {
+        case DisplayMode::Separate:
+            return "separate";
+        case DisplayMode::Combined:
+            return "combined";
+        case DisplayMode::One:
+            return "one";
+    }
+    return "separate";
+}
+
+std::string_view displayModeDisplayName(DisplayMode mode) {
+    switch (mode) {
+        case DisplayMode::Separate:
+            return "All my monitors";
+        case DisplayMode::Combined:
+            return "One big desktop";
+        case DisplayMode::One:
+            return "One monitor";
+    }
+    return "All my monitors";
+}
+
+bool parseDisplayMode(std::string_view text, DisplayMode& out) {
+    std::string value = trimText(text);
+    for (char& c : value) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    if (value == "separate" || value == "all") {
+        out = DisplayMode::Separate;
+        return true;
+    }
+    if (value == "combined") {
+        out = DisplayMode::Combined;
+        return true;
+    }
+    if (value == "one" || value == "single") {
+        out = DisplayMode::One;
+        return true;
+    }
+    return false;
+}
+
 bool parseCaptureSysKeys(std::string_view text, CaptureSysKeysMode& out) {
     const std::string value = trimText(text);
     if (value == "off" || value == "0") {
@@ -243,6 +287,7 @@ std::vector<StreamProfile> ProfileManager::defaultProfiles() {
     productivity.captureSysKeysMode = CaptureSysKeysMode::Fullscreen;
     productivity.shareClipboard = true;
     productivity.spanAllDisplays = true;
+    productivity.displayMode = DisplayMode::Separate;
     productivity.adaptiveBitrate = true;
     productivity.staticScreenRefinement = true;
 
@@ -269,6 +314,7 @@ std::vector<StreamProfile> ProfileManager::defaultProfiles() {
     gaming.captureSysKeysMode = CaptureSysKeysMode::Always;
     gaming.shareClipboard = false;
     gaming.spanAllDisplays = false;
+    gaming.displayMode = DisplayMode::One;
     gaming.adaptiveBitrate = true;
     gaming.staticScreenRefinement = false;
 
@@ -454,6 +500,7 @@ std::string ProfileManager::serialize() const {
         doc.set(section, "muteonfocusloss", boolString(profile.muteOnFocusLoss));
         doc.set(section, "capturesyskeys", captureSysKeysToString(profile.captureSysKeysMode));
         doc.set(section, "spanalldisplays", boolString(profile.spanAllDisplays));
+        doc.set(section, "displaymode", displayModeToString(profile.displayMode));
         doc.set(section, "shareclipboard", boolString(profile.shareClipboard));
         doc.set(section, "adaptive_bitrate", boolString(profile.adaptiveBitrate));
         doc.set(section, "static_screen_refinement", boolString(profile.staticScreenRefinement));
@@ -543,6 +590,16 @@ bool ProfileManager::loadFromString(std::string_view text, std::string* error) {
                 }
                 return false;
             }
+        }
+        if (const std::optional<std::string> raw = doc.get(section.name, "displaymode"); raw.has_value()) {
+            if (!parseDisplayMode(*raw, profile.displayMode)) {
+                if (error != nullptr) {
+                    *error = "profile '" + id + "': invalid displaymode: " + *raw;
+                }
+                return false;
+            }
+        } else if (doc.has(section.name, "spanalldisplays")) {
+            profile.displayMode = profile.spanAllDisplays ? DisplayMode::Combined : DisplayMode::One;
         }
         std::string validationError;
         if (!validateProfile(profile, validationError)) {
@@ -702,6 +759,63 @@ std::vector<std::string> ProfileManager::toMoonlightCliArguments(
     }
     if (profile.muteOnFocusLoss) {
         args.emplace_back("--mute-on-focus-loss");
+    }
+    return args;
+}
+
+std::string formatServicesArgument(const StreamServiceOptions& services) {
+    std::string result;
+    auto append = [&result](const char* name, std::uint16_t port) {
+        if (port == 0) {
+            return;
+        }
+        if (!result.empty()) {
+            result.push_back(';');
+        }
+        result += name;
+        result.push_back('=');
+        result += std::to_string(port);
+    };
+    if (services.drive) {
+        append("drive", services.drivePort);
+    }
+    if (services.print) {
+        append("print", services.printPort);
+    }
+    if (services.mic) {
+        append("mic", services.micPort);
+    }
+    return result;
+}
+
+std::vector<std::string> buildStreamCommandArguments(
+    const StreamProfile& profile,
+    const StreamCommandOptions& options) {
+    std::vector<std::string> args = ProfileManager::toMoonlightCliArguments(
+        profile, options.host, options.appName.empty() ? std::string_view("Desktop") : std::string_view(options.appName));
+    args.emplace_back("--displays");
+    args.emplace_back(std::string(displayModeToString(options.displayMode)));
+    if (!options.hotkeys.empty()) {
+        args.emplace_back("--hotkeys");
+        args.emplace_back(options.hotkeys);
+    }
+    const std::string servicesArg = formatServicesArgument(options.services);
+    if (!servicesArg.empty()) {
+        args.emplace_back("--services");
+        args.emplace_back(servicesArg);
+    }
+    return args;
+}
+
+std::vector<std::string> buildPairCommandArguments(
+    std::string_view host,
+    std::string_view pin) {
+    std::vector<std::string> args;
+    args.emplace_back("pair");
+    args.emplace_back(std::string(host));
+    if (!pin.empty()) {
+        args.emplace_back("--pin");
+        args.emplace_back(std::string(pin));
     }
     return args;
 }

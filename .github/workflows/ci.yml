@@ -115,6 +115,40 @@ jobs:
         shell: pwsh
         run: ctest --test-dir build/launcher -C Release --output-on-failure
 
+      - name: Run launcher --ui-test (dark/light, 100%/150% scale, layout audit)
+        shell: pwsh
+        run: |
+          $launcher = Get-ChildItem -Path build/launcher -Recurse -Filter SecondDeskLauncher.exe | Select-Object -First 1
+          if (-not $launcher) { throw "SecondDeskLauncher.exe was not built" }
+          $outDir = Join-Path $PWD "ui-test-screenshots"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $proc = Start-Process -FilePath $launcher.FullName -ArgumentList @('--ui-test', $outDir) `
+            -WorkingDirectory $launcher.DirectoryName -Wait -PassThru
+          $report = Join-Path $outDir "ui-test-report.txt"
+          if (Test-Path -LiteralPath $report) { Get-Content -LiteralPath $report }
+          if ($proc.ExitCode -ne 0) {
+            throw "SecondDeskLauncher --ui-test failed with exit code $($proc.ExitCode)"
+          }
+          foreach ($place in 'computers', 'thispc', 'settings') {
+            foreach ($theme in 'dark', 'light') {
+              foreach ($scale in '100', '150') {
+                $png = Join-Path $outDir "${place}_${theme}_${scale}pct.png"
+                if (-not (Test-Path -LiteralPath $png)) {
+                  throw "Missing --ui-test screenshot: $png"
+                }
+              }
+            }
+          }
+
+      - name: Upload UI test screenshots artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: seconddesk-ui-screenshots
+          path: ui-test-screenshots/**
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Configure plugins
         shell: pwsh
         run: cmake -S plugins -B build/plugins -A x64

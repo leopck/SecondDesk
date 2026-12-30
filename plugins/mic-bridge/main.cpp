@@ -30,7 +30,7 @@ bool endpoint(const std::string& text, std::string& host, std::uint16_t& port) {
 
 void usage() {
     std::cerr << "SecondDeskMicBridge --client --connect HOST:PORT"
-                 " [--transport udp|tcp] [--mute]\n"
+                 " [--transport udp|tcp] [--mute] [--wait]\n"
                  "SecondDeskMicBridge --host --bind ADDRESS:PORT [--transport udp|tcp]\n"
                  "The client captures the default microphone. The host renders to the default"
                  " virtual-cable endpoint.\n";
@@ -42,6 +42,7 @@ int main(int argc, char** argv) {
     bool hostMode = false;
     bool tcp = false;
     bool muted = false;
+    bool waitConnect = false;
     std::string endpointText;
     for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];
@@ -51,6 +52,8 @@ int main(int argc, char** argv) {
             hostMode = true;
         } else if (argument == "--mute") {
             muted = true;
+        } else if (argument == "--wait") {
+            waitConnect = true;
         } else if (i + 1 < argc && (argument == "--connect" || argument == "--bind")) {
             endpointText = argv[++i];
         } else if (i + 1 < argc && argument == "--transport") {
@@ -81,7 +84,7 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, stopSignal);
     std::signal(SIGTERM, stopSignal);
     if (client) {
-        return seconddesk::mic::runWasapiClient(address, port, tcp, muted, running);
+        return seconddesk::mic::runWasapiClient(address, port, tcp, muted, running, waitConnect);
     }
     return seconddesk::mic::runWasapiHost(address, port, tcp, running);
 }

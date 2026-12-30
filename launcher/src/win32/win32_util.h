@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,12 +26,19 @@ bool ensureDirectory(const std::wstring& path);
 
 bool readUtf8File(const std::wstring& path, std::string& out);
 bool writeUtf8File(const std::wstring& path, std::string_view data);
+bool writeBinaryFile(const std::wstring& path, const std::uint8_t* data, std::size_t size);
 
 std::wstring getEnvVar(const wchar_t* name);
 std::wstring getLocalAppDataDir();
+std::wstring getUserProfileDir();
 std::wstring getProgramFilesDir();
 std::wstring selfExecutablePath();
 std::wstring formatWin32Error(DWORD code);
+std::string currentTimestampText();
+
+bool generateRandomBytes(std::uint8_t* out, std::size_t size);
+bool copyTextToClipboard(HWND owner, const std::wstring& text);
+std::wstring pickFolderDialog(HWND owner, const wchar_t* title, const std::wstring& initialFolder = {});
 
 std::wstring quoteWindowsArgument(const std::wstring& argument);
 std::wstring joinArguments(const std::vector<std::wstring>& arguments);

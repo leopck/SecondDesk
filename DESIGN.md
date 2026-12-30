@@ -31,11 +31,16 @@ SecondDesk (umbrella, GPLv3)
 ├── launcher/
 │   ├── src/core/          pure C++17, no Windows headers, unit-tested
 │   │   ├── ini.*          ordered INI parser/serializer
-│   │   ├── profile_manager.*   Productivity 4:4:4 / Gaming Low-Latency
-│   │   ├── hotkey_manager.*    presets, chord parser, --hotkeys CLI value
-│   │   ├── sunshine_controller.*  service status abstraction + controller
-│   │   └── plugin_registry.*   Phase 2-4 tools + Phase 3 driver catalog
-│   └── src/win32/         native Win32 dark-mode GUI (SecondDeskLauncher.exe)
+│   │   ├── computer_store.*    saved computers, pairing/last-used, migration
+│   │   ├── launcher_config.*   unified launcher.ini load/save/migration/recovery
+│   │   ├── profile_manager.*   profiles, DisplayMode, stream/pair CLI builders
+│   │   ├── hotkey_manager.*    presets, chord parser, key recording, --hotkeys
+│   │   ├── service_session.*   PRODUCTIVITY_SERVICE parser, helper argv, tokens
+│   │   ├── sunshine_controller.*  service status abstraction + plain summaries
+│   │   ├── ui_layout_check.*   control overlap and clipping audit
+│   │   ├── png_writer.*        dependency-free RGB PNG encoder for --ui-test
+│   │   └── plugin_registry.*   helper tools + third-party driver catalog
+│   └── src/win32/         native Win32 light/dark GUI (SecondDeskLauncher.exe)
 ├── plugins/               Phase 2-4 user-mode C++17 tools and tests
 ├── installer/             Inno Setup unified installer
 ├── formal/                Lean 4.37.1 models, proofs, AxiomCheck
@@ -225,37 +230,38 @@ operation paths.
   duplicated, multiple, or role-incompatible ids, matching
   `SecondDeskDriverManager` verification.
 
-### 5.6 Win32 GUI
+### 5.6 Win32 GUI and `--ui-test`
 
 `SecondDeskLauncher.exe` (built only on Windows) uses raw Win32 + GDI,
-C++17, and dark-mode styling:
+C++17, with no external GUI dependencies:
 
 - Process: `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`,
-  `uxtheme.dll` preferred dark app mode via ordinal 135/136, dark title bars
-  via `DwmSetWindowAttribute` (attribute 20 with 19 fallback), and
-  per-monitor DPI-aware layout/fonts.
-- Custom controls: own-window button class supporting primary, secondary,
-  danger, ghost, sidebar nav, pill, checkbox, and list-row styles with hover,
-  press, focus, disabled, and checked states. Standard `EDIT` controls use
-  dark `WM_CTLCOLOREDIT`/`WM_CTLCOLORSTATIC` colors.
-- Main window layout: header with product title, active profile, service
-  health dot, and install role; left sidebar with five nav items; right
-  content area hosting five view windows (`Connect`, `Host Service`,
-  `Profiles & Hotkeys`, `mstsc Bridges`, `Driver Add-Ons`). A 4-second timer
-  refreshes host service status and updates the header pill.
-- State persistence: `%LOCALAPPDATA%\SecondDesk\launcher.ini` combines
-  `[launcher]`, `[profile <id>]`, and `[streamsettings] hotkey_*` entries.
-  Configuration is written atomically enough for user settings via Win32
-  file APIs; failures are surfaced as UI messages.
-- Bridge cards show the exact availability and limits. Drive, print, and
-  microphone actions are disabled until the bulk connection supplies a tunnel.
-  The driver manager and privacy helper can start from their cards.
-- Driver view filters checkboxes by the installed role (read from
-  `HKLM\Software\SecondDesk\Role`, with component fallback), disables
-  disallowed or missing entries, allows one selected notice at a time
-  (DriverManager accepts one `--select`), and launches DriverManager
-  unprivileged; DriverManager requests UAC only when running an official
-  installer.
+  `uxtheme.dll` `AllowDark` mode, title bar theme via `DwmSetWindowAttribute`,
+  and live light/dark theme detection from `AppsUseLightTheme` plus
+  `WM_SETTINGCHANGE`.
+- Controls and accessibility: standard Win32 `"BUTTON"` controls with
+  `BS_OWNERDRAW` and `SetWindowSubclass` hover tracking give screen readers a
+  real button role and real window text (`GetWindowTextW`), with clear focus
+  rings and full `IsDialogMessageW` keyboard navigation.
+- Three places: `Computers`, `This PC`, and `Settings` (four sub-tabs:
+  `Shortcuts`, `Quality`, `Shared folder`, `About & Licenses`). Plain words are
+  used everywhere outside `About & Licenses`. Errors appear inline next to the
+  control that failed.
+- Helper lifecycle (`win32_process.*`): enabled helpers start on loopback
+  before the stream inside a Windows Job Object with
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Fresh random tokens go over stdin pipes
+  (`--password-stdin` / `--token-stdin`), never on process command lines. The
+  streaming client stays outside the Job Object; closing the launcher window
+  during a stream hides the window without asking and keeps the stream and its
+  helpers alive until the stream ends.
+- Automated CI check (`--ui-test <dir>`): runs with deterministic sample data
+  without touching user settings or starting engines. It switches between dark
+  and light themes at 100% (96 DPI) and 150% (144 DPI) scale, presses every
+  navigation button via `BM_CLICK`, audits every visible control for overlaps,
+  clipping, and empty button names via `core::checkControlLayout`, and writes
+  PNG screenshots via `core::encodeRgbPng`. Windows CI runs it both from the
+  build output and from the installed copy during the silent installer smoke
+  test.
 
 ## 6. Streaming engine changes in the forks
 

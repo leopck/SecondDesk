@@ -114,6 +114,34 @@ std::string SunshineStatus::summary() const {
     return text;
 }
 
+std::string SunshineStatus::plainSummary() const {
+    switch (health) {
+        case SunshineHealth::Ready:
+            return "Ready for connections from other devices.";
+        case SunshineHealth::WebUiUnreachable:
+            return "Starting up. Wait a few seconds, then try again.";
+        case SunshineHealth::ServiceDown:
+            if (service == ServiceState::NotFound) {
+                return "Not set up to accept connections. Re-run the installer and choose Workstation or Host.";
+            }
+            return "Connections to this PC are turned off.";
+        case SunshineHealth::Unknown:
+        default:
+            switch (service) {
+                case ServiceState::StartPending:
+                case ServiceState::ContinuePending:
+                    return "Turning connections on...";
+                case ServiceState::StopPending:
+                    return "Turning connections off...";
+                case ServiceState::Paused:
+                case ServiceState::PausePending:
+                    return "Connections are paused.";
+                default:
+                    return "Could not check connection status.";
+            }
+    }
+}
+
 SunshineHealth SunshineStatusController::deriveHealth(ServiceState service, bool httpsReachable) {
     if (service == ServiceState::Running) {
         return httpsReachable ? SunshineHealth::Ready : SunshineHealth::WebUiUnreachable;
@@ -129,6 +157,10 @@ std::string SunshineStatusController::defaultWebUiUrl(int port) {
         port = 47990;
     }
     return "https://127.0.0.1:" + std::to_string(port);
+}
+
+std::string SunshineStatusController::defaultPinPageUrl(int port) {
+    return defaultWebUiUrl(port) + "/pin";
 }
 
 SunshineStatusController::SunshineStatusController(SunshineServiceBackend& backend, LocalHttpsProbe& probe)
@@ -173,6 +205,10 @@ ServiceOperationResult SunshineStatusController::restartHost() {
 
 bool SunshineStatusController::openWebUi(std::string* error) {
     return backend_.openWebUi(error);
+}
+
+bool SunshineStatusController::openPinPage(std::string* error) {
+    return backend_.openPinPage(error);
 }
 
 }  // namespace seconddesk::core

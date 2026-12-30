@@ -22,6 +22,7 @@ public:
     core::ServiceOperationResult restart() override;
     std::string webUiUrl() const override;
     bool openWebUi(std::string* error = nullptr) override;
+    bool openPinPage(std::string* error = nullptr) override;
 
     static constexpr const wchar_t* kServiceName = L"SunshineService";
     static bool performServiceAction(const std::wstring& action, std::wstring& message);

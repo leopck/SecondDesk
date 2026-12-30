@@ -525,4 +525,118 @@ bool HotkeyManager::loadFromIni(std::string_view text, std::string* error) {
     return true;
 }
 
+HotkeyRecordResult evaluateRecordedKey(const HotkeyManager& manager,
+                                       HotkeyAction targetAction,
+                                       const RecordedKeyInput& input) {
+    HotkeyRecordResult result;
+    std::uint8_t modifiers = ModNone;
+    if (input.ctrl) {
+        modifiers = static_cast<std::uint8_t>(modifiers | ModCtrl);
+    }
+    if (input.alt) {
+        modifiers = static_cast<std::uint8_t>(modifiers | ModAlt);
+    }
+    if (input.shift) {
+        modifiers = static_cast<std::uint8_t>(modifiers | ModShift);
+    }
+    if (input.win) {
+        modifiers = static_cast<std::uint8_t>(modifiers | ModWin);
+    }
+
+    const std::string trimmedKey = trimText(input.keyName);
+    if (trimmedKey.empty()) {
+        result.complete = false;
+        const std::string modText = hotkeyModifiersToString(modifiers);
+        result.formatted = modText.empty() ? "Press keys..." : (modText + "+...");
+        result.message = "Press a key to finish the shortcut, or Esc to cancel.";
+        return result;
+    }
+
+    result.complete = true;
+    const std::string modText = hotkeyModifiersToString(modifiers);
+    const std::string rawChord = modText.empty() ? trimmedKey : (modText + "+" + trimmedKey);
+
+    HotkeyChord parsed;
+    std::string parseError;
+    if (!parseHotkeyChord(rawChord, parsed, &parseError)) {
+        result.valid = false;
+        result.formatted = rawChord;
+        if (parseError.find("Ctrl+Alt+Delete") != std::string::npos) {
+            result.message = "Ctrl+Alt+Delete is reserved by Windows. Pick another shortcut.";
+        } else if (parseError.find("at least one modifier") != std::string::npos) {
+            result.message = "Add Ctrl, Alt, Shift, or Win (or use F1-F24 on its own).";
+        } else {
+            result.message = "That key cannot be used as a shortcut.";
+        }
+        return result;
+    }
+
+    result.valid = true;
+    result.chord = parsed;
+    result.formatted = formatHotkeyChord(parsed);
+
+    for (std::size_t i = 0; i < hotkeyActionCount(); ++i) {
+        const HotkeyAction other = static_cast<HotkeyAction>(i);
+        if (other == targetAction) {
+            continue;
+        }
+        const std::optional<HotkeyChord> existing = manager.chord(other);
+        if (existing.has_value() && *existing == parsed) {
+            result.conflict = true;
+            result.conflictingAction = other;
+            result.message = result.formatted + " is already used by '" +
+                             std::string(hotkeyActionDisplayName(other)) + "'.";
+            break;
+        }
+    }
+    return result;
+}
+
+std::string virtualKeyToHotkeyName(std::uint32_t vkCode) {
+    if (vkCode >= 0x41U && vkCode <= 0x5AU) {
+        return std::string(1, static_cast<char>(vkCode));
+    }
+    if (vkCode >= 0x30U && vkCode <= 0x39U) {
+        return std::string(1, static_cast<char>(vkCode));
+    }
+    if (vkCode >= 0x70U && vkCode <= 0x87U) {
+        return "F" + std::to_string(vkCode - 0x70U + 1U);
+    }
+    switch (vkCode) {
+        case 0x08U: return "Backspace";
+        case 0x09U: return "Tab";
+        case 0x0DU: return "Enter";
+        case 0x13U: return "Pause";
+        case 0x14U: return "CapsLock";
+        case 0x1BU: return "Esc";
+        case 0x20U: return "Space";
+        case 0x21U: return "PageUp";
+        case 0x22U: return "PageDown";
+        case 0x23U: return "End";
+        case 0x24U: return "Home";
+        case 0x25U: return "Left";
+        case 0x26U: return "Up";
+        case 0x27U: return "Right";
+        case 0x28U: return "Down";
+        case 0x2CU: return "PrintScreen";
+        case 0x2DU: return "Insert";
+        case 0x2EU: return "Delete";
+        case 0x90U: return "NumLock";
+        case 0x91U: return "ScrollLock";
+        case 0xBAU: return "Semicolon";
+        case 0xBBU: return "Equals";
+        case 0xBCU: return "Comma";
+        case 0xBDU: return "Minus";
+        case 0xBEU: return "Period";
+        case 0xBFU: return "Slash";
+        case 0xC0U: return "Grave";
+        case 0xDBU: return "LeftBracket";
+        case 0xDCU: return "Backslash";
+        case 0xDDU: return "RightBracket";
+        case 0xDEU: return "Apostrophe";
+        default:
+            return {};
+    }
+}
+
 }  // namespace seconddesk::core

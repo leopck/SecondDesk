@@ -12,11 +12,21 @@ namespace {
 std::atomic<bool> running{true};
 void stopSignal(int) { running = false; }
 
+bool readSecretLine(std::string& out) {
+    if (!std::getline(std::cin, out)) {
+        return false;
+    }
+    while (!out.empty() && (out.back() == '\r' || out.back() == '\n')) {
+        out.pop_back();
+    }
+    return !out.empty();
+}
+
 void usage() {
     std::cerr << "Host: SecondDeskPrintRelay --host --spool-dir DIR --connect HOST:PORT"
-                 " --token TOKEN\n"
-                 "Client: SecondDeskPrintRelay --client --bind ADDRESS:PORT --token TOKEN"
-                 " [--output-dir DIR | --print]\n";
+                 " (--token TOKEN | --token-stdin)\n"
+                 "Client: SecondDeskPrintRelay --client --bind ADDRESS:PORT"
+                 " (--token TOKEN | --token-stdin) [--output-dir DIR | --print]\n";
 }
 
 bool endpoint(const std::string& text, std::string& host, std::uint16_t& port) {
@@ -41,6 +51,8 @@ bool endpoint(const std::string& text, std::string& host, std::uint16_t& port) {
 int main(int argc, char** argv) {
     bool hostMode = false;
     bool clientMode = false;
+    bool tokenFromStdin = false;
+    bool hasBind = false;
     std::filesystem::path spoolDirectory;
     std::string connectTo;
     seconddesk::printrelay::PrintReceiverConfig config;
@@ -52,6 +64,8 @@ int main(int argc, char** argv) {
             clientMode = true;
         } else if (argument == "--print") {
             config.printToPrinter = true;
+        } else if (argument == "--token-stdin") {
+            tokenFromStdin = true;
         } else if (i + 1 < argc) {
             const std::string value = argv[++i];
             if (argument == "--spool-dir") {
@@ -65,6 +79,7 @@ int main(int argc, char** argv) {
                     return 2;
                 }
                 config.port = port;
+                hasBind = true;
             } else if (argument == "--token") {
                 config.token = value;
             } else if (argument == "--output-dir") {
@@ -77,6 +92,10 @@ int main(int argc, char** argv) {
             usage();
             return 2;
         }
+    }
+    if (tokenFromStdin && !readSecretLine(config.token)) {
+        std::cerr << "Failed to read token from stdin\n";
+        return 2;
     }
     std::signal(SIGINT, stopSignal);
     std::signal(SIGTERM, stopSignal);
@@ -92,7 +111,7 @@ int main(int argc, char** argv) {
                                                        config.token, running);
     }
     if (clientMode) {
-        if (config.bindAddress.empty() || config.token.empty() || config.port == 0) {
+        if (!hasBind || config.bindAddress.empty() || config.token.empty()) {
             usage();
             return 2;
         }
@@ -103,7 +122,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::cout << "Print receiver listening on " << config.bindAddress << ':'
-                  << receiver.port() << '\n';
+                  << receiver.port() << '\n' << std::flush;
         while (running) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }

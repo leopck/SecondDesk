@@ -39,6 +39,11 @@ struct SunshineStatus {
     SunshineHealth health = SunshineHealth::Unknown;
 
     std::string summary() const;
+    std::string plainSummary() const;
+    bool isRunningOrStarting() const {
+        return service == ServiceState::Running || service == ServiceState::StartPending ||
+               service == ServiceState::ContinuePending;
+    }
 };
 
 struct ServiceOperationResult {
@@ -60,6 +65,7 @@ public:
     virtual ServiceOperationResult restart() = 0;
     virtual std::string webUiUrl() const = 0;
     virtual bool openWebUi(std::string* error = nullptr) = 0;
+    virtual bool openPinPage(std::string* error = nullptr) { return openWebUi(error); }
 };
 
 class LocalHttpsProbe {
@@ -87,11 +93,13 @@ public:
     ServiceOperationResult stopHost();
     ServiceOperationResult restartHost();
     bool openWebUi(std::string* error = nullptr);
+    bool openPinPage(std::string* error = nullptr);
 
     const SunshineStatus& lastStatus() const { return lastStatus_; }
 
     static SunshineHealth deriveHealth(ServiceState service, bool httpsReachable);
     static std::string defaultWebUiUrl(int port = 47990);
+    static std::string defaultPinPageUrl(int port = 47990);
 
 private:
     SunshineServiceBackend& backend_;

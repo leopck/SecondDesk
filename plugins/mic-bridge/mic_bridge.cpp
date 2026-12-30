@@ -454,7 +454,8 @@ WAVEFORMATEX pcmFormat() {
 } // namespace
 
 int runWasapiClient(const std::string& host, std::uint16_t port, bool tcp,
-                    bool muted, const std::atomic<bool>& stop) {
+                    bool muted, const std::atomic<bool>& stop,
+                    bool waitConnect) {
     WSADATA wsaData{};
     if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
         std::cerr << "WSAStartup failed\n";
@@ -466,12 +467,21 @@ int runWasapiClient(const std::string& host, std::uint16_t port, bool tcp,
         return 1;
     }
     std::string error;
-    const SocketHandle socket = connectMicSender(host, port, tcp, error);
+    SocketHandle socket = kInvalidSocket;
+    for (;;) {
+        socket = connectMicSender(host, port, tcp, error);
+        if (socket != kInvalidSocket || !waitConnect || !tcp || stop) {
+            break;
+        }
+        Sleep(250);
+    }
     if (socket == kInvalidSocket) {
-        std::cerr << error << '\n';
+        if (!stop) {
+            std::cerr << error << '\n';
+        }
         CoUninitialize();
         WSACleanup();
-        return 1;
+        return stop ? 0 : 1;
     }
     IAudioClient* audio = nullptr;
     IAudioCaptureClient* capture = nullptr;
@@ -638,7 +648,7 @@ int runWasapiHost(const std::string& address, std::uint16_t port, bool tcp,
 #else
 
 int runWasapiClient(const std::string&, std::uint16_t, bool, bool,
-                    const std::atomic<bool>&) {
+                    const std::atomic<bool>&, bool) {
     std::cerr << "WASAPI capture requires Windows\n";
     return 1;
 }

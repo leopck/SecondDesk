@@ -16,12 +16,12 @@ core::ServiceOperationResult failureForError(DWORD error, const wchar_t* verb) {
     result.ok = false;
     if (error == ERROR_SERVICE_DOES_NOT_EXIST) {
         result.elevationRequired = false;
-        result.message = "SunshineService is not installed. Install the Host component first.";
+        result.message = "This PC is not set up to accept connections yet. Re-run the installer and choose Workstation or Host.";
     } else if (error == ERROR_ACCESS_DENIED) {
         result.elevationRequired = true;
-        result.message = "Administrator approval is required to ";
+        result.message = "Administrator permission is needed to ";
         result.message += narrow(verb);
-        result.message += " the isolated SunshineService (LocalSystem).";
+        result.message += " connections to this PC.";
     } else {
         result.elevationRequired = false;
         result.message = narrow(formatWin32Error(error));
@@ -109,7 +109,7 @@ core::SunshineStatus Win32SunshineBackend::queryService() {
         const DWORD error = GetLastError();
         if (error == ERROR_SERVICE_DOES_NOT_EXIST) {
             status.service = core::ServiceState::NotFound;
-            status.detail = "SunshineService is not installed";
+            status.detail = "Not installed";
         } else {
             status.service = core::ServiceState::Unknown;
             status.detail = narrow(formatWin32Error(error));
@@ -143,13 +143,13 @@ core::ServiceOperationResult Win32SunshineBackend::start() {
         const DWORD error = GetLastError();
         if (error == ERROR_SERVICE_ALREADY_RUNNING) {
             result.ok = true;
-            result.message = "Host service is already running.";
+            result.message = "Connections to this PC are already on.";
         } else {
             return failureForError(error, L"start");
         }
     } else {
         result.ok = true;
-        result.message = "Start requested for SunshineService.";
+        result.message = "Turning connections on.";
     }
     return result;
 }
@@ -171,13 +171,13 @@ core::ServiceOperationResult Win32SunshineBackend::stop() {
         const DWORD error = GetLastError();
         if (error == ERROR_SERVICE_NOT_ACTIVE) {
             result.ok = true;
-            result.message = "Host service is already stopped.";
+            result.message = "Connections to this PC are already off.";
         } else {
             return failureForError(error, L"stop");
         }
     } else {
         result.ok = true;
-        result.message = "Stop requested for SunshineService.";
+        result.message = "Turning connections off.";
     }
     return result;
 }
@@ -251,6 +251,21 @@ std::string Win32SunshineBackend::webUiUrl() const {
 
 bool Win32SunshineBackend::openWebUi(std::string* error) {
     const std::wstring url = widen(webUiUrl());
+    const HINSTANCE result = ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(result) <= 32) {
+        if (error != nullptr) {
+            *error = narrow(formatWin32Error(static_cast<DWORD>(reinterpret_cast<INT_PTR>(result))));
+        }
+        return false;
+    }
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+bool Win32SunshineBackend::openPinPage(std::string* error) {
+    const std::wstring url = widen(core::SunshineStatusController::defaultPinPageUrl());
     const HINSTANCE result = ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(result) <= 32) {
         if (error != nullptr) {

@@ -73,7 +73,8 @@ bool receiveMicFrame(SocketHandle socket, bool tcp, AudioPacket& packet);
 void closeMicSocket(SocketHandle socket);
 
 int runWasapiClient(const std::string& host, std::uint16_t port, bool tcp,
-                    bool muted, const std::atomic<bool>& stop);
+                    bool muted, const std::atomic<bool>& stop,
+                    bool waitConnect = false);
 int runWasapiHost(const std::string& address, std::uint16_t port, bool tcp,
                   const std::atomic<bool>& stop);
 

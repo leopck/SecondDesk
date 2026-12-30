@@ -1,9 +1,12 @@
 #include "win32/win32_util.h"
 
+#include <bcrypt.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 namespace seconddesk::win32 {
@@ -197,23 +200,27 @@ bool readUtf8File(const std::wstring& path, std::string& out) {
     return true;
 }
 
-bool writeUtf8File(const std::wstring& path, std::string_view data) {
+bool writeBinaryFile(const std::wstring& path, const std::uint8_t* data, std::size_t size) {
     HandleGuard file(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
                                  nullptr));
     if (!file.valid()) {
         return false;
     }
     std::size_t offset = 0;
-    while (offset < data.size()) {
+    while (offset < size) {
         DWORD written = 0;
-        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(data.size() - offset, 1024 * 1024));
-        if (!WriteFile(file.get(), data.data() + offset, chunk, &written, nullptr) || written == 0) {
+        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - offset, 1024 * 1024));
+        if (!WriteFile(file.get(), data + offset, chunk, &written, nullptr) || written == 0) {
             return false;
         }
         offset += written;
     }
     FlushFileBuffers(file.get());
     return true;
+}
+
+bool writeUtf8File(const std::wstring& path, std::string_view data) {
+    return writeBinaryFile(path, reinterpret_cast<const std::uint8_t*>(data.data()), data.size());
 }
 
 std::wstring getEnvVar(const wchar_t* name) {
@@ -236,6 +243,11 @@ std::wstring getEnvVar(const wchar_t* name) {
 std::wstring getLocalAppDataDir() {
     const std::wstring value = getEnvVar(L"LOCALAPPDATA");
     return value.empty() ? std::wstring(L".") : value;
+}
+
+std::wstring getUserProfileDir() {
+    const std::wstring value = getEnvVar(L"USERPROFILE");
+    return value.empty() ? getLocalAppDataDir() : value;
 }
 
 std::wstring getProgramFilesDir() {
@@ -379,6 +391,94 @@ bool launchElevated(const std::wstring& executable, const std::wstring& argument
         CloseHandle(info.hProcess);
     }
     return true;
+}
+
+std::string currentTimestampText() {
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char buf[32] = {};
+    std::snprintf(buf, sizeof(buf), "%04u-%02u-%02u %02u:%02u",
+                  static_cast<unsigned>(st.wYear),
+                  static_cast<unsigned>(st.wMonth),
+                  static_cast<unsigned>(st.wDay),
+                  static_cast<unsigned>(st.wHour),
+                  static_cast<unsigned>(st.wMinute));
+    return std::string(buf);
+}
+
+bool generateRandomBytes(std::uint8_t* out, std::size_t size) {
+    if (out == nullptr || size == 0) {
+        return false;
+    }
+    const NTSTATUS status =
+        BCryptGenRandom(nullptr, out, static_cast<ULONG>(size), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    return status >= 0;
+}
+
+bool copyTextToClipboard(HWND owner, const std::wstring& text) {
+    if (!OpenClipboard(owner)) {
+        return false;
+    }
+    EmptyClipboard();
+    const std::size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (mem == nullptr) {
+        CloseClipboard();
+        return false;
+    }
+    void* locked = GlobalLock(mem);
+    if (locked == nullptr) {
+        GlobalFree(mem);
+        CloseClipboard();
+        return false;
+    }
+    std::memcpy(locked, text.c_str(), bytes);
+    GlobalUnlock(mem);
+    if (SetClipboardData(CF_UNICODETEXT, mem) == nullptr) {
+        GlobalFree(mem);
+        CloseClipboard();
+        return false;
+    }
+    CloseClipboard();
+    return true;
+}
+
+std::wstring pickFolderDialog(HWND owner, const wchar_t* title, const std::wstring& initialFolder) {
+    IFileOpenDialog* dialog = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&dialog));
+    if (FAILED(hr) || dialog == nullptr) {
+        return {};
+    }
+    DWORD options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&options))) {
+        dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
+    }
+    if (title != nullptr) {
+        dialog->SetTitle(title);
+    }
+    if (!initialFolder.empty() && directoryExists(initialFolder)) {
+        IShellItem* startItem = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(initialFolder.c_str(), nullptr, IID_PPV_ARGS(&startItem))) &&
+            startItem != nullptr) {
+            dialog->SetFolder(startItem);
+            startItem->Release();
+        }
+    }
+    std::wstring selected;
+    if (SUCCEEDED(dialog->Show(owner))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item)) && item != nullptr) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path != nullptr) {
+                selected = path;
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+    return selected;
 }
 
 }  // namespace seconddesk::win32

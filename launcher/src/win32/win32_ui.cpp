@@ -1,6 +1,7 @@
 #include "win32/win32_ui.h"
 #include "win32/win32_ui_internal.h"
 
+#include <commctrl.h>
 #include <commdlg.h>
 #include <uxtheme.h>
 
@@ -14,295 +15,117 @@ namespace {
 
 constexpr wchar_t kMainClassName[] = L"SecondDeskMainWindow";
 constexpr wchar_t kViewClassName[] = L"SecondDeskView";
-constexpr wchar_t kButtonClassName[] = L"SecondDeskButton";
+constexpr UINT_PTR kButtonSubclassId = 1;
 
-struct ButtonState {
+struct OwnerButtonData {
     ButtonKind kind = ButtonKind::Secondary;
     bool checkable = false;
     bool checked = false;
     bool hot = false;
-    bool pressed = false;
     bool tracking = false;
-    COLORREF parentBg = theme::kBackground;
-    std::wstring text;
     HFONT font = nullptr;
     UINT fontDpi = 0;
 };
 
-void ensureButtonFont(HWND hwnd, ButtonState& state) {
-    const UINT dpi = windowDpi(hwnd);
-    if (state.font != nullptr && state.fontDpi == dpi) {
+LRESULT CALLBACK ownerButtonSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                         UINT_PTR subclassId, DWORD_PTR refData) {
+    auto* data = reinterpret_cast<OwnerButtonData*>(refData);
+    switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_MOUSEMOVE:
+            if (data != nullptr) {
+                if (!data->tracking) {
+                    TRACKMOUSEEVENT track{};
+                    track.cbSize = sizeof(track);
+                    track.dwFlags = TME_LEAVE;
+                    track.hwndTrack = hwnd;
+                    TrackMouseEvent(&track);
+                    data->tracking = true;
+                }
+                if (!data->hot) {
+                    data->hot = true;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            break;
+        case WM_MOUSELEAVE:
+            if (data != nullptr) {
+                data->tracking = false;
+                if (data->hot) {
+                    data->hot = false;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            break;
+        case WM_NCDESTROY:
+            if (data != nullptr) {
+                if (data->font != nullptr) {
+                    DeleteObject(data->font);
+                }
+                delete data;
+            }
+            RemoveWindowSubclass(hwnd, ownerButtonSubclassProc, subclassId);
+            break;
+        default:
+            break;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+OwnerButtonData* fetchButtonData(HWND hwnd) {
+    if (hwnd == nullptr) {
+        return nullptr;
+    }
+    DWORD_PTR ref = 0;
+    if (!GetWindowSubclass(hwnd, ownerButtonSubclassProc, kButtonSubclassId, &ref)) {
+        return nullptr;
+    }
+    return reinterpret_cast<OwnerButtonData*>(ref);
+}
+
+void ensureButtonFont(OwnerButtonData& data, UINT dpi) {
+    if (data.font != nullptr && data.fontDpi == dpi) {
         return;
     }
-    if (state.font != nullptr) {
-        DeleteObject(state.font);
-        state.font = nullptr;
+    if (data.font != nullptr) {
+        DeleteObject(data.font);
+        data.font = nullptr;
     }
-    int pixelHeight = 15;
-    int weight = FW_NORMAL;
-    switch (state.kind) {
+    int px = 14;
+    int weight = FW_SEMIBOLD;
+    const wchar_t* face = L"Segoe UI";
+    switch (data.kind) {
         case ButtonKind::Primary:
         case ButtonKind::Secondary:
         case ButtonKind::Danger:
-            pixelHeight = 15;
+        case ButtonKind::Nav:
+            px = 14;
             weight = FW_SEMIBOLD;
             break;
         case ButtonKind::Ghost:
-            pixelHeight = 14;
+            px = 13;
             weight = FW_NORMAL;
             break;
-        case ButtonKind::Nav:
-            pixelHeight = 15;
-            weight = FW_SEMIBOLD;
-            break;
         case ButtonKind::Pill:
-            pixelHeight = 13;
+        case ButtonKind::Switch:
+            px = 13;
             weight = FW_SEMIBOLD;
             break;
         case ButtonKind::Checkbox:
-            pixelHeight = 14;
+            px = 13;
             weight = FW_NORMAL;
             break;
-        case ButtonKind::Row:
-            pixelHeight = 13;
-            weight = FW_NORMAL;
+        case ButtonKind::KeyRecord:
+            px = 13;
+            weight = FW_SEMIBOLD;
+            face = L"Consolas";
             break;
     }
-    state.font = CreateFontW(-scale(pixelHeight, dpi), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    state.fontDpi = dpi;
-}
-
-void performButtonClick(HWND hwnd, ButtonState& state) {
-    if (state.checkable) {
-        state.checked = !state.checked;
-        InvalidateRect(hwnd, nullptr, FALSE);
-    }
-    PostMessageW(GetParent(hwnd), WM_COMMAND,
-                 MAKEWPARAM(GetDlgCtrlID(hwnd), BN_CLICKED), reinterpret_cast<LPARAM>(hwnd));
-}
-
-void paintButton(HWND hwnd, HDC dc, ButtonState& state) {
-    RECT rc{};
-    GetClientRect(hwnd, &rc);
-    if (rc.right <= rc.left || rc.bottom <= rc.top) {
-        return;
-    }
-    ensureButtonFont(hwnd, state);
-    const UINT dpi = windowDpi(hwnd);
-    const bool enabled = IsWindowEnabled(hwnd) != FALSE;
-    const bool focused = GetFocus() == hwnd;
-    const bool hot = state.hot && enabled;
-    const bool pressed = state.pressed && enabled;
-
-    FillRect(dc, &rc, brush(state.parentBg));
-
-    COLORREF fill = state.parentBg;
-    COLORREF border = CLR_NONE;
-    COLORREF textColor = theme::kText;
-    int borderWidth = 0;
-    int radius = scale(8, dpi);
-    UINT textFormat = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-    RECT textRect = rc;
-    InflateRect(&textRect, -scale(8, dpi), 0);
-
-    switch (state.kind) {
-        case ButtonKind::Primary:
-            fill = !enabled ? theme::kPanel : pressed ? theme::kAccentPressed : hot ? theme::kAccentHover : theme::kAccent;
-            border = fill;
-            borderWidth = 1;
-            textColor = enabled ? RGB(255, 255, 255) : theme::kTextDim;
-            break;
-        case ButtonKind::Secondary:
-            fill = !enabled ? theme::kPanel : pressed ? theme::kPanel : hot ? theme::kPanelHover : theme::kPanelElevated;
-            border = hot ? theme::kBorderStrong : theme::kBorder;
-            borderWidth = 1;
-            textColor = enabled ? theme::kText : theme::kTextDim;
-            break;
-        case ButtonKind::Danger:
-            fill = !enabled ? theme::kPanel
-                            : pressed ? RGB(150, 60, 66) : hot ? RGB(160, 64, 70) : RGB(120, 48, 54);
-            border = theme::kDanger;
-            borderWidth = 1;
-            textColor = enabled ? RGB(255, 255, 255) : theme::kTextDim;
-            break;
-        case ButtonKind::Ghost:
-            fill = hot ? theme::kPanelElevated : state.parentBg;
-            border = CLR_NONE;
-            textColor = enabled ? (hot ? theme::kText : theme::kTextMuted) : theme::kTextDim;
-            break;
-        case ButtonKind::Nav:
-            fill = state.checked ? theme::kPanelElevated : (hot ? RGB(27, 31, 43) : theme::kSidebar);
-            border = CLR_NONE;
-            textColor = state.checked ? theme::kText : (hot ? theme::kText : theme::kTextMuted);
-            textFormat = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-            textRect.left += scale(8, dpi);
-            break;
-        case ButtonKind::Pill:
-            radius = rc.bottom / 2;
-            fill = state.checked ? theme::kAccent : (hot ? theme::kPanelHover : theme::kPanelElevated);
-            border = state.checked ? theme::kAccent : theme::kBorder;
-            borderWidth = 1;
-            textColor = state.checked ? RGB(255, 255, 255) : (enabled ? theme::kText : theme::kTextDim);
-            break;
-        case ButtonKind::Checkbox: {
-            const int boxSize = scale(18, dpi);
-            const int boxLeft = rc.left + scale(10, dpi);
-            const int boxTop = (rc.top + rc.bottom - boxSize) / 2;
-            RECT box{boxLeft, boxTop, boxLeft + boxSize, boxTop + boxSize};
-            const COLORREF boxFill = state.checked ? theme::kAccent : theme::kInput;
-            const COLORREF boxBorder = state.checked ? theme::kAccent : (hot ? theme::kBorderStrong : theme::kBorder);
-            fillRoundedRect(dc, box, scale(4, dpi), boxFill, boxBorder, 1);
-            if (state.checked) {
-                HPEN pen = CreatePen(PS_SOLID, std::max(1, scale(2, dpi)), RGB(255, 255, 255));
-                HGDIOBJ oldPen = SelectObject(dc, pen);
-                const int midX = (box.left + box.right) / 2;
-                MoveToEx(dc, box.left + scale(4, dpi), boxTop + boxSize / 2, nullptr);
-                LineTo(dc, midX - scale(1, dpi), box.bottom - scale(5, dpi));
-                LineTo(dc, box.right - scale(4, dpi), box.top + scale(5, dpi));
-                SelectObject(dc, oldPen);
-                DeleteObject(pen);
-            }
-            textRect.left = box.right + scale(10, dpi);
-            textRect.right -= scale(6, dpi);
-            textFormat = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-            textColor = enabled ? theme::kText : theme::kTextDim;
-            drawTextLine(dc, state.text, textRect, textColor, state.font, textFormat);
-            if (focused) {
-                RECT focus = rc;
-                InflateRect(&focus, -scale(2, dpi), -scale(2, dpi));
-                DrawFocusRect(dc, &focus);
-            }
-            return;
-        }
-        case ButtonKind::Row:
-            fill = state.checked ? theme::kAccentSoft : (hot ? theme::kPanelElevated : state.parentBg);
-            border = state.checked ? theme::kAccent : (hot ? theme::kBorder : CLR_NONE);
-            borderWidth = state.checked || hot ? 1 : 0;
-            radius = scale(6, dpi);
-            textColor = enabled ? theme::kText : theme::kTextDim;
-            textFormat = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-            textRect.left += scale(8, dpi);
-            textRect.right -= scale(6, dpi);
-            break;
-    }
-
-    if (state.kind == ButtonKind::Nav && state.checked) {
-        RECT bar{rc.left, rc.top + scale(9, dpi), rc.left + scale(3, dpi), rc.bottom - scale(9, dpi)};
-        fillRoundedRect(dc, bar, scale(2, dpi), theme::kAccent, CLR_NONE, 0);
-    }
-    fillRoundedRect(dc, rc, radius, fill, border, borderWidth);
-    drawTextLine(dc, state.text, textRect, textColor, state.font, textFormat);
-    if (focused && state.kind != ButtonKind::Checkbox) {
-        RECT focus = rc;
-        InflateRect(&focus, -scale(3, dpi), -scale(3, dpi));
-        DrawFocusRect(dc, &focus);
-    }
-}
-
-LRESULT CALLBACK buttonWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    ButtonState* state = reinterpret_cast<ButtonState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    if (msg == WM_NCCREATE) {
-        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lp);
-        state = static_cast<ButtonState*>(create->lpCreateParams);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
-        return TRUE;
-    }
-    if (state == nullptr) {
-        return DefWindowProcW(hwnd, msg, wp, lp);
-    }
-    switch (msg) {
-        case WM_NCDESTROY:
-            if (state->font != nullptr) {
-                DeleteObject(state->font);
-            }
-            delete state;
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            return DefWindowProcW(hwnd, msg, wp, lp);
-        case WM_ERASEBKGND:
-            return 1;
-        case WM_PAINT: {
-            PAINTSTRUCT ps{};
-            HDC dc = BeginPaint(hwnd, &ps);
-            paintButton(hwnd, dc, *state);
-            EndPaint(hwnd, &ps);
-            return 0;
-        }
-        case WM_MOUSEMOVE:
-            if (!state->tracking) {
-                TRACKMOUSEEVENT track{};
-                track.cbSize = sizeof(track);
-                track.dwFlags = TME_LEAVE;
-                track.hwndTrack = hwnd;
-                TrackMouseEvent(&track);
-                state->tracking = true;
-            }
-            if (!state->hot) {
-                state->hot = true;
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-            return 0;
-        case WM_MOUSELEAVE:
-            state->tracking = false;
-            if (state->hot) {
-                state->hot = false;
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-            return 0;
-        case WM_LBUTTONDOWN:
-            if (!IsWindowEnabled(hwnd)) {
-                return 0;
-            }
-            SetFocus(hwnd);
-            state->pressed = true;
-            state->hot = true;
-            SetCapture(hwnd);
-            InvalidateRect(hwnd, nullptr, FALSE);
-            return 0;
-        case WM_LBUTTONUP:
-            if (state->pressed) {
-                state->pressed = false;
-                if (GetCapture() == hwnd) {
-                    ReleaseCapture();
-                }
-                POINT pt{};
-                pt.x = static_cast<short>(LOWORD(lp));
-                pt.y = static_cast<short>(HIWORD(lp));
-                RECT rc{};
-                GetClientRect(hwnd, &rc);
-                InvalidateRect(hwnd, nullptr, FALSE);
-                if (PtInRect(&rc, pt)) {
-                    performButtonClick(hwnd, *state);
-                }
-            }
-            return 0;
-        case WM_CAPTURECHANGED:
-            if (state->pressed) {
-                state->pressed = false;
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-            return 0;
-        case WM_KEYDOWN:
-            if ((wp == VK_SPACE || wp == VK_RETURN) && (lp & (1 << 30)) == 0 && IsWindowEnabled(hwnd)) {
-                performButtonClick(hwnd, *state);
-                return 0;
-            }
-            return 0;
-        case WM_GETDLGCODE:
-            return DLGC_BUTTON;
-        case WM_ENABLE:
-        case WM_SETFOCUS:
-        case WM_KILLFOCUS:
-            InvalidateRect(hwnd, nullptr, FALSE);
-            return 0;
-        case WM_SETTEXT:
-            state->text = lp != 0 ? std::wstring(reinterpret_cast<const wchar_t*>(lp)) : std::wstring();
-            InvalidateRect(hwnd, nullptr, FALSE);
-            return TRUE;
-        default:
-            return DefWindowProcW(hwnd, msg, wp, lp);
-    }
+    data.font = CreateFontW(-scale(px, dpi), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                            DEFAULT_PITCH | FF_DONTCARE, face);
+    data.fontDpi = dpi;
 }
 
 LRESULT CALLBACK viewWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -319,16 +142,7 @@ LRESULT CALLBACK viewWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-void registerWindowClasses(HINSTANCE instance) {
-    WNDCLASSEXW buttonClass{};
-    buttonClass.cbSize = sizeof(buttonClass);
-    buttonClass.style = CS_HREDRAW | CS_VREDRAW;
-    buttonClass.lpfnWndProc = buttonWndProc;
-    buttonClass.hInstance = instance;
-    buttonClass.hCursor = LoadCursorW(nullptr, IDC_HAND);
-    buttonClass.lpszClassName = kButtonClassName;
-    RegisterClassExW(&buttonClass);
-
+void registerViewClass(HINSTANCE instance) {
     WNDCLASSEXW viewClass{};
     viewClass.cbSize = sizeof(viewClass);
     viewClass.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
@@ -337,7 +151,6 @@ void registerWindowClasses(HINSTANCE instance) {
     viewClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     viewClass.lpszClassName = kViewClassName;
     RegisterClassExW(&viewClass);
-
 }
 
 }  // namespace
@@ -345,20 +158,13 @@ void registerWindowClasses(HINSTANCE instance) {
 AppContext::AppContext() : controller(std::make_unique<core::SunshineStatusController>(backend, probe)) {}
 
 bool AppContext::saveState() const {
-    core::IniDocument doc;
-    std::string parseError;
-    if (!core::IniDocument::parse(state.profiles.serialize(), doc, parseError)) {
-        return false;
-    }
-    doc.set("launcher", "last_host", narrow(state.lastHost));
-    doc.set("launcher", "moonlight_path", narrow(state.moonlightPath));
-    for (const auto& entry : state.hotkeys.toStreamSettings()) {
-        doc.set("streamsettings", entry.first, entry.second);
+    if (uiTestMode) {
+        return true;
     }
     if (!ensureDirectory(state.configDir)) {
         return false;
     }
-    return writeUtf8File(state.configFile, doc.serialize());
+    return writeUtf8File(state.configFile, state.config.serialize());
 }
 
 void AppContext::notifyStateChanged() const {
@@ -373,16 +179,33 @@ void AppContext::notifyStatusChanged() const {
     }
 }
 
+void AppContext::notifySessionChanged() const {
+    if (onSessionChanged) {
+        onSessionChanged();
+    }
+}
+
 void AppContext::refreshHostStatus() {
+    if (uiTestMode) {
+        return;
+    }
     if (controller) {
         controller->refresh();
     }
 }
 
-std::wstring AppContext::moonlightExecutable() const {
+core::SunshineStatus AppContext::currentHostStatus() const {
+    if (uiTestMode) {
+        return testHostStatus;
+    }
+    return controller ? controller->lastStatus() : core::SunshineStatus{};
+}
+
+std::wstring AppContext::clientExecutable() const {
     const auto exists = [](const std::wstring& path) { return !path.empty() && fileExists(path); };
-    if (exists(state.moonlightPath)) {
-        return state.moonlightPath;
+    const std::wstring custom = widen(state.config.clientPath);
+    if (exists(custom)) {
+        return custom;
     }
     const std::wstring candidates[] = {
         joinPath(state.clientDir, L"Moonlight.exe"),
@@ -402,6 +225,14 @@ std::wstring AppContext::moonlightExecutable() const {
     return {};
 }
 
+std::wstring AppContext::defaultSharedFolder() const {
+    return joinPath(getUserProfileDir(), L"Documents\\SecondDesk Share");
+}
+
+std::wstring AppContext::defaultHostSpoolFolder() const {
+    return joinPath(state.configDir, L"remote-print-spool");
+}
+
 void moveControl(HWND control, const RECT& rect) {
     if (control == nullptr) {
         return;
@@ -410,61 +241,199 @@ void moveControl(HWND control, const RECT& rect) {
                static_cast<int>(rect.right - rect.left), static_cast<int>(rect.bottom - rect.top), TRUE);
 }
 
-HWND createCustomButton(HWND parent, int id, const std::wstring& text, ButtonKind kind, bool checkable,
-                        COLORREF parentBg) {
-    auto* state = new ButtonState();
-    state->kind = kind;
-    state->checkable = checkable;
-    state->parentBg = parentBg;
-    state->text = text;
-    const DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
-    HWND button = CreateWindowExW(0, kButtonClassName, text.c_str(), style, 0, 0, 100, 28, parent,
-                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
-                                  GetModuleHandleW(nullptr), state);
-    if (button == nullptr) {
-        delete state;
+void showControl(HWND control, bool visible) {
+    if (control != nullptr) {
+        ShowWindow(control, visible ? SW_SHOW : SW_HIDE);
     }
+}
+
+HWND createButton(HWND parent, int id, const std::wstring& text, ButtonKind kind, bool checkable) {
+    const DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW;
+    HWND button = CreateWindowExW(0, L"BUTTON", text.c_str(), style, 0, 0, 100, 32, parent,
+                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                                  GetModuleHandleW(nullptr), nullptr);
+    if (button == nullptr) {
+        return nullptr;
+    }
+    auto* data = new OwnerButtonData();
+    data->kind = kind;
+    data->checkable = checkable;
+    SetWindowSubclass(button, ownerButtonSubclassProc, kButtonSubclassId, reinterpret_cast<DWORD_PTR>(data));
     return button;
 }
 
 void setButtonChecked(HWND button, bool checked) {
-    if (button == nullptr) {
-        return;
-    }
-    auto* state = reinterpret_cast<ButtonState*>(GetWindowLongPtrW(button, GWLP_USERDATA));
-    if (state != nullptr && state->checked != checked) {
-        state->checked = checked;
+    if (auto* data = fetchButtonData(button); data != nullptr && data->checked != checked) {
+        data->checked = checked;
         InvalidateRect(button, nullptr, FALSE);
     }
 }
 
 bool isButtonChecked(HWND button) {
-    if (button == nullptr) {
-        return false;
-    }
-    auto* state = reinterpret_cast<ButtonState*>(GetWindowLongPtrW(button, GWLP_USERDATA));
-    return state != nullptr && state->checked;
+    const auto* data = fetchButtonData(button);
+    return data != nullptr && data->checked;
 }
 
 void setButtonText(HWND button, const std::wstring& text) {
     if (button == nullptr) {
         return;
     }
-    auto* state = reinterpret_cast<ButtonState*>(GetWindowLongPtrW(button, GWLP_USERDATA));
-    if (state != nullptr && state->text != text) {
-        state->text = text;
+    if (getEditText(button) != text) {
+        SetWindowTextW(button, text.c_str());
         InvalidateRect(button, nullptr, FALSE);
     }
 }
 
 void setButtonKind(HWND button, ButtonKind kind) {
-    if (button == nullptr) {
+    if (auto* data = fetchButtonData(button); data != nullptr && data->kind != kind) {
+        data->kind = kind;
+        InvalidateRect(button, nullptr, FALSE);
+    }
+}
+
+void drawOwnerButton(const DRAWITEMSTRUCT& dis, UINT dpi) {
+    HWND hwnd = dis.hwndItem;
+    HDC dc = dis.hDC;
+    RECT rc = dis.rcItem;
+    if (hwnd == nullptr || dc == nullptr || rc.right <= rc.left || rc.bottom <= rc.top) {
         return;
     }
-    auto* state = reinterpret_cast<ButtonState*>(GetWindowLongPtrW(button, GWLP_USERDATA));
-    if (state != nullptr && state->kind != kind) {
-        state->kind = kind;
-        InvalidateRect(button, nullptr, FALSE);
+    OwnerButtonData* data = fetchButtonData(hwnd);
+    if (data == nullptr) {
+        return;
+    }
+    ensureButtonFont(*data, dpi);
+    const ThemePalette& pal = activePalette();
+    const bool enabled = (dis.itemState & ODS_DISABLED) == 0;
+    const bool pressed = (dis.itemState & ODS_SELECTED) != 0 && enabled;
+    const bool focused = (dis.itemState & ODS_FOCUS) != 0;
+    const bool hot = data->hot && enabled;
+    const std::wstring text = getEditText(hwnd);
+
+    const COLORREF parentBg = (data->kind == ButtonKind::Nav) ? pal.sidebar : pal.panel;
+    FillRect(dc, &rc, brush(parentBg));
+
+    COLORREF fill = pal.panelElevated;
+    COLORREF border = pal.border;
+    COLORREF textColor = pal.text;
+    int borderWidth = 1;
+    int radius = scale(8, dpi);
+    UINT textFormat = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+    RECT textRect = rc;
+    InflateRect(&textRect, -scale(8, dpi), 0);
+
+    switch (data->kind) {
+        case ButtonKind::Primary:
+            fill = !enabled ? pal.panelElevated : pressed ? pal.accentPressed : hot ? pal.accentHover : pal.accent;
+            border = fill;
+            textColor = enabled ? pal.accentText : pal.textDim;
+            break;
+        case ButtonKind::Secondary:
+            fill = !enabled ? pal.panel : pressed ? pal.panel : hot ? pal.panelHover : pal.panelElevated;
+            border = hot ? pal.borderStrong : pal.border;
+            textColor = enabled ? pal.text : pal.textDim;
+            break;
+        case ButtonKind::Danger:
+            fill = !enabled ? pal.panel : pressed ? pal.dangerPressed : hot ? pal.dangerHover : pal.danger;
+            border = fill;
+            textColor = enabled ? pal.accentText : pal.textDim;
+            break;
+        case ButtonKind::Ghost:
+            fill = hot ? pal.panelHover : parentBg;
+            border = hot ? pal.border : CLR_NONE;
+            borderWidth = hot ? 1 : 0;
+            textColor = enabled ? (hot ? pal.text : pal.textMuted) : pal.textDim;
+            break;
+        case ButtonKind::Nav:
+            fill = data->checked ? pal.panel : (hot ? pal.panelHover : pal.sidebar);
+            border = data->checked ? pal.border : CLR_NONE;
+            borderWidth = data->checked ? 1 : 0;
+            textColor = data->checked ? pal.text : (hot ? pal.text : pal.textMuted);
+            textFormat = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+            textRect.left += scale(10, dpi);
+            break;
+        case ButtonKind::Pill:
+            radius = (rc.bottom - rc.top) / 2;
+            fill = data->checked ? pal.accent : (hot ? pal.panelHover : pal.panelElevated);
+            border = data->checked ? pal.accent : pal.border;
+            textColor = data->checked ? pal.accentText : (enabled ? pal.text : pal.textDim);
+            break;
+        case ButtonKind::KeyRecord:
+            fill = data->checked ? pal.accentSoft : (hot ? pal.panelHover : pal.input);
+            border = data->checked ? pal.accent : (hot ? pal.borderStrong : pal.border);
+            textColor = data->checked ? pal.accent : (enabled ? pal.text : pal.textDim);
+            break;
+        case ButtonKind::Switch: {
+            fill = hot ? pal.panelHover : pal.panelElevated;
+            border = data->checked ? pal.accent : pal.border;
+            fillRoundedRect(dc, rc, radius, fill, border, 1);
+
+            const int trackW = scale(34, dpi);
+            const int trackH = scale(18, dpi);
+            const int trackLeft = rc.left + scale(10, dpi);
+            const int trackTop = (rc.top + rc.bottom - trackH) / 2;
+            RECT track{trackLeft, trackTop, trackLeft + trackW, trackTop + trackH};
+            const COLORREF trackFill = data->checked ? pal.accent : pal.borderStrong;
+            fillRoundedRect(dc, track, trackH / 2, trackFill, trackFill, 0);
+
+            const int knob = trackH - scale(4, dpi);
+            const int knobX = data->checked ? (track.right - knob - scale(2, dpi)) : (track.left + scale(2, dpi));
+            const int knobY = track.top + scale(2, dpi);
+            RECT knobRect{knobX, knobY, knobX + knob, knobY + knob};
+            fillRoundedRect(dc, knobRect, knob / 2, RGB(255, 255, 255), RGB(255, 255, 255), 0);
+
+            textRect.left = track.right + scale(10, dpi);
+            textRect.right = rc.right - scale(8, dpi);
+            textFormat = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+            drawTextLine(dc, text, textRect, enabled ? pal.text : pal.textDim, data->font, textFormat);
+            if (focused) {
+                RECT f = rc;
+                InflateRect(&f, -scale(2, dpi), -scale(2, dpi));
+                fillRoundedRect(dc, f, std::max(2, radius - scale(2, dpi)), CLR_NONE, pal.focusRing, 2);
+            }
+            return;
+        }
+        case ButtonKind::Checkbox: {
+            fillRoundedRect(dc, rc, scale(6, dpi), hot ? pal.panelHover : pal.panel, CLR_NONE, 0);
+            const int box = scale(18, dpi);
+            const int bx = rc.left + scale(6, dpi);
+            const int by = (rc.top + rc.bottom - box) / 2;
+            RECT boxRect{bx, by, bx + box, by + box};
+            fillRoundedRect(dc, boxRect, scale(4, dpi), data->checked ? pal.accent : pal.input,
+                            data->checked ? pal.accent : pal.borderStrong, 1);
+            if (data->checked) {
+                HPEN pen = CreatePen(PS_SOLID, std::max(1, scale(2, dpi)), pal.accentText);
+                HGDIOBJ oldPen = SelectObject(dc, pen);
+                MoveToEx(dc, bx + scale(4, dpi), by + box / 2, nullptr);
+                LineTo(dc, bx + box / 2 - scale(1, dpi), by + box - scale(5, dpi));
+                LineTo(dc, bx + box - scale(4, dpi), by + scale(5, dpi));
+                SelectObject(dc, oldPen);
+                DeleteObject(pen);
+            }
+            textRect.left = boxRect.right + scale(10, dpi);
+            textRect.right = rc.right - scale(6, dpi);
+            textFormat = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+            drawTextLine(dc, text, textRect, enabled ? pal.text : pal.textDim, data->font, textFormat);
+            if (focused) {
+                RECT f = rc;
+                InflateRect(&f, -scale(1, dpi), -scale(1, dpi));
+                fillRoundedRect(dc, f, scale(6, dpi), CLR_NONE, pal.focusRing, 2);
+            }
+            return;
+        }
+    }
+
+    fillRoundedRect(dc, rc, radius, fill, border, borderWidth);
+    if (data->kind == ButtonKind::Nav && data->checked) {
+        RECT bar{rc.left + scale(3, dpi), rc.top + scale(8, dpi), rc.left + scale(6, dpi),
+                 rc.bottom - scale(8, dpi)};
+        fillRoundedRect(dc, bar, scale(2, dpi), pal.accent, CLR_NONE, 0);
+    }
+    drawTextLine(dc, text, textRect, textColor, data->font, textFormat);
+    if (focused) {
+        RECT f = rc;
+        InflateRect(&f, -scale(2, dpi), -scale(2, dpi));
+        fillRoundedRect(dc, f, std::max(2, radius - scale(2, dpi)), CLR_NONE, pal.focusRing, 2);
     }
 }
 
@@ -474,10 +443,20 @@ HWND createEdit(HWND parent, int id, HFONT font, const std::wstring& text) {
                                 parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                 GetModuleHandleW(nullptr), nullptr);
     if (edit != nullptr) {
-        SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-        SetWindowTheme(edit, L"DarkMode_Explorer", nullptr);
+        applyEditThemeAndFont(edit, font, isDarkTheme());
     }
     return edit;
+}
+
+void applyEditThemeAndFont(HWND edit, HFONT font, bool dark) {
+    if (edit == nullptr) {
+        return;
+    }
+    if (font != nullptr) {
+        SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    }
+    SetWindowTheme(edit, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+    InvalidateRect(edit, nullptr, TRUE);
 }
 
 std::wstring getEditText(HWND edit) {
@@ -543,56 +522,9 @@ std::wstring pickFileDialog(HWND owner, const wchar_t* title, const wchar_t* fil
     return std::wstring(buffer);
 }
 
-void showInfoMessage(HWND owner, const std::wstring& text, const std::wstring& title) {
-    MessageBoxW(owner, text.c_str(), title.c_str(), MB_OK | MB_ICONINFORMATION);
-}
-
-void showErrorMessage(HWND owner, const std::wstring& text, const std::wstring& title) {
-    MessageBoxW(owner, text.c_str(), title.c_str(), MB_OK | MB_ICONERROR);
-}
-
-std::wstring installRoleDisplayName(core::InstallRole role) {
-    switch (role) {
-        case core::InstallRole::Workstation:
-            return L"Workstation (Client + Host)";
-        case core::InstallRole::ClientOnly:
-            return L"Client Only";
-        case core::InstallRole::HostOnly:
-            return L"Host Only";
-    }
-    return L"Workstation (Client + Host)";
-}
-
-std::wstring scopeDisplayName(core::RoleScope scope) {
-    switch (scope) {
-        case core::RoleScope::Client:
-            return L"Client or Workstation";
-        case core::RoleScope::Host:
-            return L"Host or Workstation";
-        case core::RoleScope::Both:
-            return L"Client + Host";
-        case core::RoleScope::ClientOnly:
-            return L"Client Only";
-        case core::RoleScope::HostOnly:
-            return L"Host Only";
-    }
-    return L"Client + Host";
-}
-
-std::wstring pluginPhaseDisplayName(core::PluginPhase phase) {
-    switch (phase) {
-        case core::PluginPhase::Phase2:
-            return L"Phase 2";
-        case core::PluginPhase::Phase3:
-            return L"Phase 3";
-        case core::PluginPhase::Phase4:
-            return L"Phase 4";
-    }
-    return L"Phase";
-}
-
 bool View::create(HWND parent, HINSTANCE instance) {
-    hwnd_ = CreateWindowExW(0, kViewClassName, L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 100, 100,
+    hwnd_ = CreateWindowExW(WS_EX_CONTROLPARENT, kViewClassName, L"",
+                            WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 100, 100,
                             parent, nullptr, instance, this);
     return hwnd_ != nullptr;
 }
@@ -635,6 +567,28 @@ void View::notifyStateChanged() {
     }
 }
 
+void View::notifySessionChanged() {
+    onSessionChanged();
+    if (hwnd_ != nullptr) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void View::notifyThemeChanged() {
+    onThemeChanged();
+    if (hwnd_ != nullptr) {
+        InvalidateRect(hwnd_, nullptr, TRUE);
+    }
+}
+
+void View::notifyDpiChanged() {
+    onDpiChanged();
+    relayout();
+    if (hwnd_ != nullptr) {
+        InvalidateRect(hwnd_, nullptr, TRUE);
+    }
+}
+
 LRESULT View::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_NCCREATE:
@@ -654,6 +608,16 @@ LRESULT View::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             onLayout(RECT{0, 0, LOWORD(lp), HIWORD(lp)});
             InvalidateRect(hwnd_, nullptr, FALSE);
             return 0;
+        case WM_PRINTCLIENT: {
+            HDC target = reinterpret_cast<HDC>(wp);
+            RECT rc{};
+            GetClientRect(hwnd_, &rc);
+            if (target != nullptr && rc.right > 0 && rc.bottom > 0) {
+                FillRect(target, &rc, brush(activePalette().background));
+                onPaint(target, rc);
+            }
+            return 0;
+        }
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             HDC target = BeginPaint(hwnd_, &ps);
@@ -663,7 +627,7 @@ LRESULT View::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 HDC memory = CreateCompatibleDC(target);
                 HBITMAP bitmap = CreateCompatibleBitmap(target, rc.right, rc.bottom);
                 HGDIOBJ oldBitmap = SelectObject(memory, bitmap);
-                FillRect(memory, &rc, brush(theme::kBackground));
+                FillRect(memory, &rc, brush(activePalette().background));
                 onPaint(memory, rc);
                 BitBlt(target, 0, 0, rc.right, rc.bottom, memory, 0, 0, SRCCOPY);
                 SelectObject(memory, oldBitmap);
@@ -673,6 +637,14 @@ LRESULT View::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             EndPaint(hwnd_, &ps);
             return 0;
         }
+        case WM_DRAWITEM: {
+            const auto* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
+            if (dis != nullptr && dis->CtlType == ODT_BUTTON) {
+                drawOwnerButton(*dis, app_.dpi);
+                return TRUE;
+            }
+            break;
+        }
         case WM_COMMAND:
             if (onCommand(LOWORD(wp), HIWORD(wp), reinterpret_cast<HWND>(lp))) {
                 return 0;
@@ -681,9 +653,10 @@ LRESULT View::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CTLCOLOREDIT:
         case WM_CTLCOLORSTATIC: {
             HDC dc = reinterpret_cast<HDC>(wp);
-            SetTextColor(dc, theme::kText);
-            SetBkColor(dc, theme::kInput);
-            return reinterpret_cast<LRESULT>(brush(theme::kInput));
+            const ThemePalette& pal = activePalette();
+            SetTextColor(dc, pal.text);
+            SetBkColor(dc, pal.input);
+            return reinterpret_cast<LRESULT>(brush(pal.input));
         }
         default:
             break;
@@ -691,22 +664,34 @@ LRESULT View::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd_, msg, wp, lp);
 }
 
-namespace {
+// ---------------------------------------------------------------------------
+// Main Window (exposed internally via SecondDeskMainWindow for runUiTest too)
+// ---------------------------------------------------------------------------
 
 class SecondDeskMainWindow {
 public:
     explicit SecondDeskMainWindow(AppContext& app) : app_(app) {}
 
     bool create(HINSTANCE instance, int showCommand);
+    HWND hwnd() const { return hwnd_; }
+    int activeViewIndex() const { return activeView_; }
+    View* activeView() const {
+        return (activeView_ >= 0 && activeView_ < static_cast<int>(views_.size()))
+                   ? views_[static_cast<std::size_t>(activeView_)].get()
+                   : nullptr;
+    }
+    const std::vector<HWND>& navButtons() const { return navButtons_; }
+    void applyThemeAndScale(bool dark, UINT dpi, int clientWidth, int clientHeight);
+    void selectView(int index);
     LRESULT handleMessage(UINT msg, WPARAM wp, LPARAM lp);
 
 private:
     friend LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
     void layoutChildren();
-    void selectView(int index);
     void refreshAllViews();
     void refreshStatus();
+    void refreshSession();
     void paint(HDC dc, const RECT& client);
 
     AppContext& app_;
@@ -731,6 +716,8 @@ LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 bool SecondDeskMainWindow::create(HINSTANCE instance, int showCommand) {
+    registerViewClass(instance);
+
     WNDCLASSEXW mainClass{};
     mainClass.cbSize = sizeof(mainClass);
     mainClass.style = CS_HREDRAW | CS_VREDRAW;
@@ -741,24 +728,53 @@ bool SecondDeskMainWindow::create(HINSTANCE instance, int showCommand) {
     mainClass.lpszClassName = kMainClassName;
     RegisterClassExW(&mainClass);
 
-    const int width = scale(1180, app_.dpi);
-    const int height = scale(800, app_.dpi);
-    hwnd_ = CreateWindowExW(0, kMainClassName, L"SecondDesk", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT,
+    RECT desired{0, 0, scale(kLogicalWindowWidth, app_.dpi), scale(kLogicalWindowHeight, app_.dpi)};
+    const DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+    AdjustWindowRectEx(&desired, style, FALSE, 0);
+    const int width = desired.right - desired.left;
+    const int height = desired.bottom - desired.top;
+
+    hwnd_ = CreateWindowExW(WS_EX_CONTROLPARENT, kMainClassName, L"SecondDesk", style, CW_USEDEFAULT,
                             CW_USEDEFAULT, width, height, nullptr, nullptr, instance, this);
     if (hwnd_ == nullptr) {
         return false;
     }
-    RECT windowRect{};
-    GetWindowRect(hwnd_, &windowRect);
-    const int windowWidth = windowRect.right - windowRect.left;
-    const int windowHeight = windowRect.bottom - windowRect.top;
-    const int screenWidth = GetSystemMetrics(SM_CXSCREEN);
-    const int screenHeight = GetSystemMetrics(SM_CYSCREEN);
-    SetWindowPos(hwnd_, nullptr, std::max(0, (screenWidth - windowWidth) / 2),
-                 std::max(0, (screenHeight - windowHeight) / 2), 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    if (!app_.uiTestMode) {
+        RECT windowRect{};
+        GetWindowRect(hwnd_, &windowRect);
+        const int ww = windowRect.right - windowRect.left;
+        const int wh = windowRect.bottom - windowRect.top;
+        const int sw = GetSystemMetrics(SM_CXSCREEN);
+        const int sh = GetSystemMetrics(SM_CYSCREEN);
+        SetWindowPos(hwnd_, nullptr, std::max(0, (sw - ww) / 2), std::max(0, (sh - wh) / 2), 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER);
+    }
     ShowWindow(hwnd_, showCommand);
     UpdateWindow(hwnd_);
     return true;
+}
+
+void SecondDeskMainWindow::applyThemeAndScale(bool dark, UINT dpi, int clientWidth, int clientHeight) {
+    setActiveTheme(dark);
+    app_.dpi = dpi;
+    app_.fonts.create(dpi);
+    setWindowDarkMode(hwnd_, dark);
+
+    RECT desired{0, 0, clientWidth, clientHeight};
+    AdjustWindowRectEx(&desired, static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE)), FALSE, 0);
+    SetWindowPos(hwnd_, nullptr, 0, 0, desired.right - desired.left, desired.bottom - desired.top,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+    layoutChildren();
+    for (const auto& view : views_) {
+        view->notifyThemeChanged();
+        view->notifyDpiChanged();
+    }
+    for (HWND nav : navButtons_) {
+        InvalidateRect(nav, nullptr, TRUE);
+    }
+    InvalidateRect(hwnd_, nullptr, TRUE);
+    UpdateWindow(hwnd_);
 }
 
 LRESULT SecondDeskMainWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
@@ -767,33 +783,26 @@ LRESULT SecondDeskMainWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             return TRUE;
         case WM_CREATE: {
             app_.mainWindow = hwnd_;
-            enableWindowDarkMode(hwnd_);
+            setWindowDarkMode(hwnd_, isDarkTheme());
+            static const wchar_t* kLabels[kNavCount] = {L"Computers", L"This PC", L"Settings"};
             for (int i = 0; i < kNavCount; ++i) {
-                static const wchar_t* labels[kNavCount] = {
-                    L"Connect",
-                    L"Host Service",
-                    L"Profiles & Hotkeys",
-                    L"mstsc Bridges",
-                    L"Driver Add-Ons",
-                };
-                HWND button = createCustomButton(hwnd_, kIdNavBase + i, labels[i], ButtonKind::Nav, true,
-                                                 theme::kSidebar);
-                navButtons_.push_back(button);
+                navButtons_.push_back(createButton(hwnd_, kIdNavBase + i, kLabels[i], ButtonKind::Nav, true));
             }
-            views_.push_back(createConnectView(app_));
-            views_.push_back(createHostServiceView(app_));
-            views_.push_back(createProfilesView(app_));
-            views_.push_back(createBridgesView(app_));
-            views_.push_back(createDriversView(app_));
+            views_.push_back(createComputersView(app_));
+            views_.push_back(createThisPcView(app_));
+            views_.push_back(createSettingsView(app_));
             for (const auto& view : views_) {
                 view->create(hwnd_, app_.instance);
             }
             app_.onStateChanged = [this]() { refreshAllViews(); };
             app_.onStatusChanged = [this]() { refreshStatus(); };
-            selectView(0);
+            app_.onSessionChanged = [this]() { refreshSession(); };
+            selectView(kNavComputers);
             layoutChildren();
-            SetTimer(hwnd_, 1, 4000, nullptr);
-            PostMessageW(hwnd_, kMsgRefreshStatus, 0, 0);
+            if (!app_.uiTestMode) {
+                SetTimer(hwnd_, 1, 4000, nullptr);
+                PostMessageW(hwnd_, kMsgRefreshStatus, 0, 0);
+            }
             return 0;
         }
         case WM_SIZE:
@@ -802,12 +811,21 @@ LRESULT SecondDeskMainWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_GETMINMAXINFO: {
             auto* info = reinterpret_cast<MINMAXINFO*>(lp);
-            const UINT dpi = app_.dpi;
-            info->ptMinTrackSize.x = scale(1060, dpi);
-            info->ptMinTrackSize.y = scale(700, dpi);
+            if (app_.uiTestMode) {
+                info->ptMinTrackSize.x = 600;
+                info->ptMinTrackSize.y = 400;
+                info->ptMaxTrackSize.x = 3200;
+                info->ptMaxTrackSize.y = 2400;
+            } else {
+                info->ptMinTrackSize.x = scale(940, app_.dpi);
+                info->ptMinTrackSize.y = scale(640, app_.dpi);
+            }
             return 0;
         }
         case WM_DPICHANGED: {
+            if (app_.uiTestMode) {
+                return 0;
+            }
             const UINT newDpi = HIWORD(wp);
             if (newDpi != 0) {
                 app_.dpi = newDpi;
@@ -815,18 +833,50 @@ LRESULT SecondDeskMainWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             }
             const auto* suggested = reinterpret_cast<const RECT*>(lp);
             if (suggested != nullptr) {
-                SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top, suggested->right - suggested->left,
-                             suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+                SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top,
+                             suggested->right - suggested->left, suggested->bottom - suggested->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
             }
             layoutChildren();
             for (const auto& view : views_) {
-                view->relayout();
+                view->notifyDpiChanged();
             }
-            InvalidateRect(hwnd_, nullptr, FALSE);
+            InvalidateRect(hwnd_, nullptr, TRUE);
             return 0;
+        }
+        case WM_SETTINGCHANGE: {
+            if (!app_.uiTestMode) {
+                const bool dark = detectWindowsDarkTheme();
+                if (dark != isDarkTheme()) {
+                    setActiveTheme(dark);
+                    setWindowDarkMode(hwnd_, dark);
+                    for (const auto& view : views_) {
+                        view->notifyThemeChanged();
+                    }
+                    InvalidateRect(hwnd_, nullptr, TRUE);
+                }
+            }
+            return 0;
+        }
+        case WM_DRAWITEM: {
+            const auto* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
+            if (dis != nullptr && dis->CtlType == ODT_BUTTON) {
+                drawOwnerButton(*dis, app_.dpi);
+                return TRUE;
+            }
+            break;
         }
         case WM_ERASEBKGND:
             return 1;
+        case WM_PRINTCLIENT: {
+            HDC dc = reinterpret_cast<HDC>(wp);
+            RECT client{};
+            GetClientRect(hwnd_, &client);
+            if (dc != nullptr) {
+                paint(dc, client);
+            }
+            return 0;
+        }
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             HDC dc = BeginPaint(hwnd_, &ps);
@@ -845,27 +895,73 @@ LRESULT SecondDeskMainWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_TIMER:
-            if (wp == 1) {
+            if (wp == 1 && !app_.uiTestMode) {
                 refreshStatus();
             }
             return 0;
         case kMsgRefreshStatus:
             refreshStatus();
             return 0;
+        case kMsgServiceLine: {
+            std::unique_ptr<std::string> line(reinterpret_cast<std::string*>(lp));
+            if (line && app_.session.tracker.applyClientLine(*line)) {
+                refreshSession();
+            }
+            return 0;
+        }
+        case kMsgStreamEnded: {
+            app_.session.helpers.stopAll();
+            app_.session.running = false;
+            app_.session.driveToken.clear();
+            app_.session.printToken.clear();
+            app_.session.tracker.endSession();
+            if (app_.closingHiddenForStream) {
+                DestroyWindow(hwnd_);
+            } else {
+                refreshSession();
+            }
+            return 0;
+        }
+        case kMsgPairEnded: {
+            const bool succeeded = (wp == 0);
+            if (succeeded && !app_.pairing.computerId.empty()) {
+                app_.state.config.computers.markPaired(app_.pairing.computerId, true);
+                app_.saveState();
+            }
+            app_.pairing.running = false;
+            app_.pairing.pin.clear();
+            refreshAllViews();
+            refreshSession();
+            return 0;
+        }
         case WM_CLOSE:
             app_.saveState();
+            // Closing the window during a stream asks nothing and keeps the stream
+            // (and its helpers) alive until the stream exits.
+            if (!app_.uiTestMode && app_.session.running) {
+                app_.closingHiddenForStream = true;
+                ShowWindow(hwnd_, SW_HIDE);
+                return 0;
+            }
             DestroyWindow(hwnd_);
             return 0;
         case WM_DESTROY:
             KillTimer(hwnd_, 1);
-            PostQuitMessage(0);
+            app_.pairing.runner.cancel();
+            app_.session.helpers.stopAll();
+            app_.hostHelpers.printJob.stopAll();
+            app_.hostHelpers.micJob.stopAll();
+            if (!app_.uiTestMode) {
+                PostQuitMessage(0);
+            }
             return 0;
         case WM_NCDESTROY:
             SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
             return DefWindowProcW(hwnd_, msg, wp, lp);
         default:
-            return DefWindowProcW(hwnd_, msg, wp, lp);
+            break;
     }
+    return DefWindowProcW(hwnd_, msg, wp, lp);
 }
 
 void SecondDeskMainWindow::layoutChildren() {
@@ -875,26 +971,24 @@ void SecondDeskMainWindow::layoutChildren() {
     RECT client{};
     GetClientRect(hwnd_, &client);
     const UINT dpi = app_.dpi;
-    const int headerHeight = scale(68, dpi);
-    const int sidebarWidth = scale(210, dpi);
+    const int headerHeight = scale(kLogicalHeaderHeight, dpi);
+    const int sidebarWidth = scale(kLogicalSidebarWidth, dpi);
     const int navLeft = scale(12, dpi);
     const int navWidth = std::max(1, sidebarWidth - navLeft * 2);
-    const int navTopStart = headerHeight + scale(16, dpi);
+    const int navTop = headerHeight + scale(16, dpi);
     const int navHeight = scale(40, dpi);
     const int navGap = scale(8, dpi);
+
     for (std::size_t i = 0; i < navButtons_.size(); ++i) {
-        MoveWindow(navButtons_[i], navLeft, navTopStart + static_cast<int>(i) * (navHeight + navGap), navWidth,
-                   navHeight, TRUE);
+        MoveWindow(navButtons_[i], navLeft, navTop + static_cast<int>(i) * (navHeight + navGap),
+                   navWidth, navHeight, TRUE);
     }
-    const int contentLeft = sidebarWidth;
-    const int contentTop = headerHeight;
-    const int clientWidth = static_cast<int>(client.right);
-    const int clientHeight = static_cast<int>(client.bottom);
-    const int contentWidth = std::max(1, clientWidth - contentLeft);
-    const int contentHeight = std::max(1, clientHeight - contentTop);
+
+    const int contentW = std::max(1, static_cast<int>(client.right) - sidebarWidth);
+    const int contentH = std::max(1, static_cast<int>(client.bottom) - headerHeight);
     for (const auto& view : views_) {
         if (view->hwnd() != nullptr) {
-            MoveWindow(view->hwnd(), contentLeft, contentTop, contentWidth, contentHeight, TRUE);
+            MoveWindow(view->hwnd(), sidebarWidth, headerHeight, contentW, contentH, TRUE);
         }
     }
 }
@@ -929,106 +1023,102 @@ void SecondDeskMainWindow::refreshStatus() {
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+void SecondDeskMainWindow::refreshSession() {
+    for (const auto& view : views_) {
+        view->notifySessionChanged();
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 void SecondDeskMainWindow::paint(HDC dc, const RECT& client) {
     const UINT dpi = app_.dpi;
-    const int headerHeight = scale(68, dpi);
-    const int sidebarWidth = scale(210, dpi);
+    const ThemePalette& pal = activePalette();
+    const int headerHeight = scale(kLogicalHeaderHeight, dpi);
+    const int sidebarWidth = scale(kLogicalSidebarWidth, dpi);
 
-    FillRect(dc, &client, brush(theme::kBackground));
+    FillRect(dc, &client, brush(pal.background));
     RECT sidebar{0, 0, sidebarWidth, client.bottom};
-    FillRect(dc, &sidebar, brush(theme::kSidebar));
+    FillRect(dc, &sidebar, brush(pal.sidebar));
     RECT header{0, 0, client.right, headerHeight};
-    FillRect(dc, &header, brush(theme::kSidebar));
+    FillRect(dc, &header, brush(pal.sidebar));
 
-    HPEN dividerPen = CreatePen(PS_SOLID, 1, theme::kBorder);
-    HGDIOBJ oldPen = SelectObject(dc, dividerPen);
+    HPEN pen = CreatePen(PS_SOLID, 1, pal.border);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
     MoveToEx(dc, sidebarWidth, 0, nullptr);
     LineTo(dc, sidebarWidth, client.bottom);
     MoveToEx(dc, sidebarWidth, headerHeight, nullptr);
     LineTo(dc, client.right, headerHeight);
     SelectObject(dc, oldPen);
-    DeleteObject(dividerPen);
+    DeleteObject(pen);
 
-    RECT titleRect{scale(20, dpi), scale(8, dpi), sidebarWidth - scale(12, dpi), scale(42, dpi)};
-    drawTextLine(dc, L"SecondDesk", titleRect, theme::kText, app_.fonts.get(FontRole::Title),
+    RECT brandRect{scale(18, dpi), scale(10, dpi), sidebarWidth - scale(10, dpi), scale(48, dpi)};
+    drawTextLine(dc, L"SecondDesk", brandRect, pal.text, app_.fonts.get(FontRole::Title),
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-    RECT subtitleRect{scale(20, dpi), scale(42, dpi), sidebarWidth - scale(12, dpi), scale(62, dpi)};
-    drawTextLine(dc, L"Productivity & gaming remote desktop", subtitleRect, theme::kTextMuted,
-                 app_.fonts.get(FontRole::Small), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-    RECT footer1{scale(16, dpi), client.bottom - scale(58, dpi), sidebarWidth - scale(10, dpi),
-                 client.bottom - scale(38, dpi)};
-    drawTextLine(dc, L"Based on Sunshine + Moonlight", footer1, theme::kTextDim, app_.fonts.get(FontRole::Small),
+    RECT versionRect{scale(18, dpi), client.bottom - scale(34, dpi), sidebarWidth - scale(10, dpi),
+                     client.bottom - scale(12, dpi)};
+    drawTextLine(dc, L"SecondDesk 0.2", versionRect, pal.textDim, app_.fonts.get(FontRole::Small),
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    RECT footer2{scale(16, dpi), client.bottom - scale(38, dpi), sidebarWidth - scale(10, dpi),
-                 client.bottom - scale(18, dpi)};
-    drawTextLine(dc, L"GPLv3 - source at leopck/SecondDesk", footer2, theme::kTextDim,
-                 app_.fonts.get(FontRole::Small), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-    const core::StreamProfile* profile = app_.state.profiles.activeProfile();
-    const std::wstring profileName = profile != nullptr ? widen(profile->name) : std::wstring(L"No profile");
-    const core::SunshineStatus status =
-        app_.controller ? app_.controller->lastStatus() : core::SunshineStatus{};
-    COLORREF dotColor = theme::kTextDim;
-    switch (status.health) {
-        case core::SunshineHealth::Ready:
-            dotColor = theme::kSuccess;
-            break;
-        case core::SunshineHealth::WebUiUnreachable:
-            dotColor = theme::kWarning;
-            break;
-        case core::SunshineHealth::ServiceDown:
-            dotColor = status.service == core::ServiceState::NotFound ? theme::kTextDim : theme::kWarning;
-            break;
-        case core::SunshineHealth::Unknown:
-        default:
-            dotColor = theme::kTextDim;
-            break;
+    // Header: plain status pill (no engine names)
+    const core::SunshineStatus hostStatus = app_.currentHostStatus();
+    COLORREF dotColor = pal.textDim;
+    std::wstring statusLabel;
+    if (app_.session.running) {
+        dotColor = pal.success;
+        statusLabel = L"Connected to " + widen(app_.session.computerName);
+    } else if (hostStatus.health == core::SunshineHealth::Ready) {
+        dotColor = pal.success;
+        statusLabel = L"This PC: Ready for connections";
+    } else if (hostStatus.health == core::SunshineHealth::WebUiUnreachable ||
+               hostStatus.service == core::ServiceState::StartPending) {
+        dotColor = pal.warning;
+        statusLabel = L"This PC: Starting up";
+    } else if (hostStatus.service == core::ServiceState::NotFound) {
+        dotColor = pal.textDim;
+        statusLabel = L"Connect mode";
+    } else {
+        dotColor = pal.textDim;
+        statusLabel = L"This PC: Connections off";
     }
-    std::wstring statusText = L"Profile: " + profileName + L"   |   " + widen(status.summary());
-    HFONT smallFont = app_.fonts.get(FontRole::Small);
+
+    HFONT smallFont = app_.fonts.get(FontRole::SmallBold);
+    RECT statusRect{sidebarWidth + scale(24, dpi), scale(14, dpi), client.right - scale(24, dpi),
+                    headerHeight - scale(14, dpi)};
     HGDIOBJ oldFont = SelectObject(dc, smallFont);
-    SetBkMode(dc, TRANSPARENT);
     RECT measure{0, 0, 0, 0};
-    DrawTextW(dc, statusText.c_str(), static_cast<int>(statusText.size()), &measure,
+    DrawTextW(dc, statusLabel.c_str(), static_cast<int>(statusLabel.size()), &measure,
               DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
     SelectObject(dc, oldFont);
-    const int textWidth = measure.right - measure.left;
-    const int textRight = client.right - scale(22, dpi);
-    const int textLeft = std::max(sidebarWidth + scale(16, dpi), textRight - textWidth);
-    RECT statusRect{textLeft, scale(10, dpi), textRight, scale(42, dpi)};
-    drawTextLine(dc, statusText, statusRect, theme::kTextMuted, smallFont,
-                 DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    const int dotSize = scale(10, dpi);
-    RECT dotRect{textLeft - scale(16, dpi), (scale(10, dpi) + scale(42, dpi) - dotSize) / 2,
-                 textLeft - scale(16, dpi) + dotSize, (scale(10, dpi) + scale(42, dpi) + dotSize) / 2};
-    fillRoundedRect(dc, dotRect, dotSize / 2, dotColor, dotColor, 0);
 
-    RECT roleRect{sidebarWidth + scale(16, dpi), scale(38, dpi), client.right - scale(20, dpi), scale(62, dpi)};
-    const std::wstring roleText = L"Install role: " + widen(std::string(core::installRoleToString(app_.state.role))) +
-                                  L"   |   Host service: SunshineService (LocalSystem)";
-    drawTextLine(dc, roleText, roleRect, theme::kTextDim, smallFont,
-                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    const int textW = measure.right - measure.left;
+    const int textRight = statusRect.right;
+    const int textLeft = std::max(static_cast<int>(statusRect.left) + scale(20, dpi), textRight - textW);
+    drawTextLine(dc, statusLabel, RECT{textLeft, statusRect.top, textRight, statusRect.bottom},
+                 pal.textMuted, smallFont, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    const int dotSize = scale(10, dpi);
+    const int dotY = (statusRect.top + statusRect.bottom - dotSize) / 2;
+    RECT dot{textLeft - scale(16, dpi), dotY, textLeft - scale(16, dpi) + dotSize, dotY + dotSize};
+    fillRoundedRect(dc, dot, dotSize / 2, dotColor, dotColor, 0);
 }
+
+namespace {
 
 void loadState(AppContext& app) {
     LauncherState& state = app.state;
     state.appDir = directoryOf(selfExecutablePath());
     state.toolsDir = joinPath(state.appDir, L"tools");
     state.clientDir = joinPath(state.appDir, L"client");
+    state.licensesDir = joinPath(state.appDir, L"licenses");
     state.configDir = joinPath(getLocalAppDataDir(), L"SecondDesk");
     state.configFile = joinPath(state.configDir, L"launcher.ini");
 
-    // Detect installation role from the installer registry value, falling back
-    // to inspecting installed components.
     bool roleResolved = false;
     wchar_t roleBuffer[64] = {};
     DWORD roleSize = sizeof(roleBuffer);
     if (RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\SecondDesk", L"Role", RRF_RT_REG_SZ, nullptr, roleBuffer,
                      &roleSize) == ERROR_SUCCESS) {
-        const std::optional<core::InstallRole> parsed = core::parseInstallRole(narrow(roleBuffer));
-        if (parsed.has_value()) {
+        if (const auto parsed = core::parseInstallRole(narrow(roleBuffer)); parsed.has_value()) {
             state.role = *parsed;
             roleResolved = true;
         }
@@ -1051,26 +1141,22 @@ void loadState(AppContext& app) {
     if (!readUtf8File(state.configFile, text)) {
         return;
     }
-    core::IniDocument doc;
-    std::string error;
-    if (!core::IniDocument::parse(text, doc, error)) {
-        return;
+    std::string loadErr;
+    if (!state.config.loadFromString(text, &loadErr)) {
+        state.loadWarning = widen(loadErr);
     }
-    state.profiles.loadFromString(text, nullptr);
-    state.hotkeys.loadFromIni(text, nullptr);
-    const std::string host = doc.getOr("launcher", "last_host", "127.0.0.1");
-    const std::wstring wideHost = widen(host);
-    state.lastHost = wideHost.empty() ? std::wstring(L"127.0.0.1") : wideHost;
-    state.moonlightPath = widen(doc.getOr("launcher", "moonlight_path", ""));
-    // Persist contract hotkey names after loading a launcher file from RC6.
-    app.saveState();
+    if (state.config.migrated) {
+        app.saveState();
+    }
 }
 
 }  // namespace
 
+
 int runLauncher(HINSTANCE instance, int showCommand) {
     AppContext app;
     app.instance = instance;
+    setActiveTheme(detectWindowsDarkTheme());
     UINT dpi = GetDpiForSystem();
     if (dpi == 0) {
         dpi = 96;
@@ -1078,17 +1164,88 @@ int runLauncher(HINSTANCE instance, int showCommand) {
     app.dpi = dpi;
     app.fonts.create(dpi);
     loadState(app);
-    registerWindowClasses(instance);
+
     SecondDeskMainWindow mainWindow(app);
     if (!mainWindow.create(instance, showCommand)) {
         return 1;
     }
+
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        if ((message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) &&
+            mainWindow.activeView() != nullptr && mainWindow.activeView()->isRecordingShortcut()) {
+            if (mainWindow.activeView()->handleShortcutKeyDown(message.wParam, message.lParam)) {
+                continue;
+            }
+        }
+        if (IsDialogMessageW(mainWindow.hwnd(), &message)) {
+            continue;
+        }
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
     return static_cast<int>(message.wParam);
+}
+
+int runUiTest(HINSTANCE instance, const std::wstring& outputDir) {
+    AppContext app;
+    app.instance = instance;
+    app.uiTestMode = true;
+    app.dpi = 96;
+    setActiveTheme(true);
+    app.fonts.create(app.dpi);
+
+    // Deterministic sample data; NEVER reads or writes user launcher.ini.
+    app.state.appDir = directoryOf(selfExecutablePath());
+    app.state.toolsDir = joinPath(app.state.appDir, L"tools");
+    app.state.clientDir = joinPath(app.state.appDir, L"client");
+    app.state.licensesDir = joinPath(app.state.appDir, L"licenses");
+    app.state.config.sharedFolderPath = "C:\\Users\\Demo\\Documents\\SecondDesk Share";
+    app.state.config.hostSpoolDir = "C:\\Users\\Demo\\AppData\\Local\\SecondDesk\\remote-print-spool";
+    app.state.config.displayMode = core::DisplayMode::Separate;
+    app.state.config.enableSharedFolder = true;
+    app.state.config.enablePrinter = true;
+    app.state.config.enableMicrophone = false;
+
+    std::string id1;
+    std::string id2;
+    app.state.config.computers.add("Office Desktop", "192.168.1.40", &id1, nullptr);
+    app.state.config.computers.markPaired(id1, true);
+    app.state.config.computers.markUsed(id1, "2026-12-30 09:40");
+    app.state.config.computers.add("Studio Workstation", "192.168.1.85", &id2, nullptr);
+    app.state.config.computers.markPaired(id2, false);
+    app.state.config.computers.add("Home Server", "home-pc.local", nullptr, nullptr);
+
+    app.session.running = true;
+    app.session.computerId = id1;
+    app.session.computerName = "Office Desktop";
+    app.session.driveToken = "sample-drive-token-0123456789abcdef";
+    app.session.printToken = "sample-print-token-fedcba9876543210";
+    app.session.tracker.beginSession(true, true, false);
+    app.session.tracker.applyClientLine("PRODUCTIVITY_SERVICE drive ready");
+    app.session.tracker.applyClientLine("PRODUCTIVITY_SERVICE print ready");
+
+    app.testHostStatus.service = core::ServiceState::Running;
+    app.testHostStatus.httpsReachable = true;
+    app.testHostStatus.health = core::SunshineHealth::Ready;
+    app.hostHelpers.printRunning = false;
+    app.hostHelpers.micRunning = false;
+
+    SecondDeskMainWindow mainWindow(app);
+    if (!mainWindow.create(instance, SW_SHOWNOACTIVATE)) {
+        return 1;
+    }
+    UiTestCallbacks cb;
+    cb.mainHwnd = mainWindow.hwnd();
+    cb.navButtons = mainWindow.navButtons();
+    cb.activeViewIndex = [&mainWindow]() { return mainWindow.activeViewIndex(); };
+    cb.activeView = [&mainWindow]() { return mainWindow.activeView(); };
+    cb.applyThemeAndScale = [&mainWindow](bool dark, UINT dpi, int w, int h) {
+        mainWindow.applyThemeAndScale(dark, dpi, w, h);
+    };
+    const int result = executeUiTestSuite(cb, outputDir);
+    DestroyWindow(mainWindow.hwnd());
+    return result;
 }
 
 }  // namespace seconddesk::win32

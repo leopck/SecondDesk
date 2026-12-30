@@ -8,11 +8,16 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(SECONDDESK_BUILD_WIN32_GUI "Build the native Windows SecondDeskLauncher GUI (Windows only)" ON)
 
 add_library(seconddesk_launcher_core STATIC
+    src/core/computer_store.cpp
     src/core/hotkey_manager.cpp
     src/core/ini.cpp
+    src/core/launcher_config.cpp
     src/core/plugin_registry.cpp
+    src/core/png_writer.cpp
     src/core/profile_manager.cpp
+    src/core/service_session.cpp
     src/core/sunshine_controller.cpp
+    src/core/ui_layout_check.cpp
 )
 
 target_include_directories(seconddesk_launcher_core PUBLIC
@@ -29,12 +34,15 @@ endif()
 if(WIN32 AND SECONDDESK_BUILD_WIN32_GUI)
     add_executable(SecondDeskLauncher WIN32
         src/win32/main.cpp
+        src/win32/win32_process.cpp
         src/win32/win32_sunshine.cpp
         src/win32/win32_theme.cpp
         src/win32/win32_ui.cpp
+        src/win32/win32_ui_test.cpp
         src/win32/win32_util.cpp
-        src/win32/win32_views_connect.cpp
-        src/win32/win32_views_tools.cpp
+        src/win32/win32_views_computers.cpp
+        src/win32/win32_views_settings.cpp
+        src/win32/win32_views_thispc.cpp
         src/win32/SecondDeskLauncher.rc
     )
     target_include_directories(SecondDeskLauncher PRIVATE
@@ -53,6 +61,7 @@ if(WIN32 AND SECONDDESK_BUILD_WIN32_GUI)
     target_link_libraries(SecondDeskLauncher PRIVATE
         seconddesk_launcher_core
         advapi32
+        bcrypt
         comctl32
         comdlg32
         dwmapi

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -36,6 +37,30 @@ enum class CaptureSysKeysMode : int {
     Always = 2,
 };
 
+// Display layout passed to --displays one|combined|separate.
+enum class DisplayMode : int {
+    Separate = 0,  // All my monitors (one window per remote monitor)
+    Combined = 1,  // One big desktop (all remote monitors in one frame)
+    One = 2,       // One monitor
+};
+
+struct StreamServiceOptions {
+    bool drive = false;
+    std::uint16_t drivePort = 8090;
+    bool print = false;
+    std::uint16_t printPort = 9100;
+    bool mic = false;
+    std::uint16_t micPort = 9200;
+};
+
+struct StreamCommandOptions {
+    std::string host;
+    std::string appName = "Desktop";
+    DisplayMode displayMode = DisplayMode::Separate;
+    std::string hotkeys;
+    StreamServiceOptions services;
+};
+
 struct StreamProfile {
     std::string id;
     std::string name;
@@ -66,6 +91,7 @@ struct StreamProfile {
     // Productivity features and matching Sunshine host settings.
     bool shareClipboard = true;
     bool spanAllDisplays = false;
+    DisplayMode displayMode = DisplayMode::One;
     bool adaptiveBitrate = true;
     bool staticScreenRefinement = true;
 };
@@ -75,6 +101,7 @@ inline constexpr const char* kProductivityProfileId = "productivity-444";
 inline constexpr const char* kProductivityProfileName = "Productivity 4:4:4";
 inline constexpr const char* kGamingProfileId = "gaming-low-latency";
 inline constexpr const char* kGamingProfileName = "Gaming Low-Latency";
+inline constexpr const char* kCustomProfileId = "custom";
 
 std::string_view videoCodecToString(VideoCodec codec);
 bool parseVideoCodec(std::string_view text, VideoCodec& out);
@@ -84,6 +111,24 @@ std::string_view windowModeToString(WindowMode mode);
 bool parseWindowMode(std::string_view text, WindowMode& out);
 std::string_view captureSysKeysToString(CaptureSysKeysMode mode);
 bool parseCaptureSysKeys(std::string_view text, CaptureSysKeysMode& out);
+std::string_view displayModeToString(DisplayMode mode);
+std::string_view displayModeDisplayName(DisplayMode mode);
+bool parseDisplayMode(std::string_view text, DisplayMode& out);
+
+// Builds the value for --services from only the enabled service switches.
+// Returns empty string when no service is enabled.
+std::string formatServicesArgument(const StreamServiceOptions& services);
+
+// Builds the full stream command line arguments including profile flags,
+// --displays, optional --hotkeys, and optional --services.
+std::vector<std::string> buildStreamCommandArguments(
+    const StreamProfile& profile,
+    const StreamCommandOptions& options);
+
+// Builds the pair command line arguments ("pair <host> [--pin <NNNN>]").
+std::vector<std::string> buildPairCommandArguments(
+    std::string_view host,
+    std::string_view pin);
 
 class ProfileManager {
 public:

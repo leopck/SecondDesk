@@ -1,8 +1,13 @@
+#include "core/computer_store.h"
 #include "core/hotkey_manager.h"
 #include "core/ini.h"
+#include "core/launcher_config.h"
 #include "core/plugin_registry.h"
+#include "core/png_writer.h"
 #include "core/profile_manager.h"
+#include "core/service_session.h"
 #include "core/sunshine_controller.h"
+#include "core/ui_layout_check.h"
 
 #include <cstdio>
 #include <exception>
@@ -750,6 +755,454 @@ void testPluginRegistry() {
     }
 }
 
+bool hasFlag(const std::vector<std::string>& args, std::string_view flag) {
+    for (const std::string& arg : args) {
+        if (arg == flag) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string flagValue(const std::vector<std::string>& args, std::string_view flag) {
+    for (std::size_t i = 0; i + 1 < args.size(); ++i) {
+        if (args[i] == flag) {
+            return args[i + 1];
+        }
+    }
+    return {};
+}
+
+void testStreamCommandLines() {
+    ProfileManager profiles;
+    const StreamProfile* work = profiles.find(kProductivityProfileId);
+    const StreamProfile* game = profiles.find(kGamingProfileId);
+    CHECK_TRUE(work != nullptr);
+    CHECK_TRUE(game != nullptr);
+    if (work == nullptr || game == nullptr) {
+        return;
+    }
+
+    HotkeyManager hotkeys;
+    StreamCommandOptions opts;
+    opts.host = "192.168.1.50";
+    opts.appName = "Desktop";
+    opts.displayMode = DisplayMode::Separate;
+    opts.hotkeys = hotkeys.toCommandLineArgument();
+
+    // No services enabled: --services MUST NOT appear.
+    std::vector<std::string> args = buildStreamCommandArguments(*work, opts);
+    CHECK_EQ(args[0], std::string("stream"));
+    CHECK_EQ(args[1], std::string("192.168.1.50"));
+    CHECK_EQ(args[2], std::string("Desktop"));
+    CHECK_EQ(flagValue(args, "--displays"), std::string("separate"));
+    CHECK_EQ(flagValue(args, "--hotkeys"), hotkeys.toCommandLineArgument());
+    CHECK_TRUE(!hasFlag(args, "--services"));
+    CHECK_TRUE(hasFlag(args, "--yuv444"));
+
+    // All three display modes.
+    opts.displayMode = DisplayMode::Combined;
+    args = buildStreamCommandArguments(*work, opts);
+    CHECK_EQ(flagValue(args, "--displays"), std::string("combined"));
+
+    opts.displayMode = DisplayMode::One;
+    args = buildStreamCommandArguments(*game, opts);
+    CHECK_EQ(flagValue(args, "--displays"), std::string("one"));
+    CHECK_TRUE(hasFlag(args, "--no-yuv444"));
+    CHECK_TRUE(hasFlag(args, "--frame-pacing"));
+    CHECK_TRUE(hasFlag(args, "--game-optimization"));
+
+    // Every non-empty subset of (drive, print, mic) services.
+    for (int mask = 0; mask < 8; ++mask) {
+        StreamCommandOptions combo = opts;
+        combo.services.drive = (mask & 1) != 0;
+        combo.services.drivePort = 8091;
+        combo.services.print = (mask & 2) != 0;
+        combo.services.printPort = 9101;
+        combo.services.mic = (mask & 4) != 0;
+        combo.services.micPort = 9201;
+
+        const std::vector<std::string> built = buildStreamCommandArguments(*work, combo);
+        if (mask == 0) {
+            CHECK_TRUE(!hasFlag(built, "--services"));
+        } else {
+            CHECK_TRUE(hasFlag(built, "--services"));
+            std::string expected;
+            if (combo.services.drive) {
+                expected += "drive=8091";
+            }
+            if (combo.services.print) {
+                if (!expected.empty()) expected += ";";
+                expected += "print=9101";
+            }
+            if (combo.services.mic) {
+                if (!expected.empty()) expected += ";";
+                expected += "mic=9201";
+            }
+            CHECK_EQ(flagValue(built, "--services"), expected);
+        }
+    }
+
+    // Pairing CLI arguments.
+    const std::vector<std::string> pairArgs = buildPairCommandArguments("office.local", "4821");
+    CHECK_EQ(pairArgs.size(), static_cast<std::size_t>(4));
+    CHECK_EQ(pairArgs[0], std::string("pair"));
+    CHECK_EQ(pairArgs[1], std::string("office.local"));
+    CHECK_EQ(pairArgs[2], std::string("--pin"));
+    CHECK_EQ(pairArgs[3], std::string("4821"));
+}
+
+void testComputerStoreEditing() {
+    ComputerStore store;
+    CHECK_TRUE(store.computers().empty());
+    CHECK_TRUE(store.selected() == nullptr);
+
+    std::string id1;
+    std::string id2;
+    std::string error;
+    CHECK_TRUE(!store.add("Bad", "   ", nullptr, &error));
+    CHECK_TRUE(!error.empty());
+    CHECK_TRUE(!store.add("Bad", "host\ninjected", nullptr, &error));
+
+    CHECK_TRUE(store.add("Office PC", "192.168.1.10", &id1, &error));
+    CHECK_EQ(store.computers().size(), static_cast<std::size_t>(1));
+    CHECK_EQ(store.selectedId(), id1);
+
+    // Blank name falls back to address.
+    CHECK_TRUE(store.add("", "studio.local", &id2, &error));
+    CHECK_EQ(store.find(id2)->name, std::string("studio.local"));
+    CHECK_EQ(store.selectedId(), id2);
+
+    // Duplicate address rejected (case-insensitive).
+    CHECK_TRUE(!store.add("Duplicate", "STUDIO.LOCAL", nullptr, &error));
+
+    // Rename, mark paired, mark used, update address.
+    CHECK_TRUE(!store.rename(id2, "   ", &error));
+    CHECK_TRUE(store.rename(id2, "Studio Workstation", &error));
+    CHECK_EQ(store.find(id2)->name, std::string("Studio Workstation"));
+    CHECK_TRUE(store.markPaired(id2, true));
+    CHECK_TRUE(store.find(id2)->paired);
+    CHECK_TRUE(store.markUsed(id2, "2026-12-30 10:15"));
+    CHECK_EQ(store.find(id2)->lastUsed, std::string("2026-12-30 10:15"));
+    CHECK_TRUE(!store.updateAddress(id2, "192.168.1.10", &error));
+    CHECK_TRUE(store.updateAddress(id2, "192.168.1.25", &error));
+    CHECK_EQ(store.find(id2)->address, std::string("192.168.1.25"));
+
+    // Select & remove updates selection to remaining computer.
+    CHECK_TRUE(store.select(id2));
+    CHECK_TRUE(store.remove(id2));
+    CHECK_EQ(store.computers().size(), static_cast<std::size_t>(1));
+    CHECK_EQ(store.selectedId(), id1);
+    CHECK_TRUE(!store.remove("missing"));
+}
+
+void testConfigMigrationAndCorruption() {
+    // 1. RC6 launcher.ini: legacy hotkey names, last_host, custom profile, spanalldisplays.
+    const std::string rc6Ini =
+        "[launcher]\n"
+        "active_profile=work-4k\n"
+        "last_host=10.0.0.42\n"
+        "moonlight_path=C:\\Tools\\Moonlight.exe\n"
+        "\n"
+        "[profile productivity-444]\n"
+        "name=Productivity 4:4:4\n"
+        "width=2560\nheight=1440\nfps=60\nbitrate=50000\nyuv444=true\nspanalldisplays=true\n"
+        "\n"
+        "[profile gaming-low-latency]\n"
+        "name=Gaming Low-Latency\n"
+        "width=1920\nheight=1080\nfps=60\nbitrate=25000\nyuv444=false\nspanalldisplays=false\n"
+        "\n"
+        "[profile work-4k]\n"
+        "name=Work 4K\n"
+        "width=3840\nheight=2160\nfps=60\nbitrate=75000\nyuv444=true\nspanalldisplays=true\n"
+        "\n"
+        "[streamsettings]\n"
+        "hotkey_toggle_mouse_mode=Alt+M\n"
+        "hotkey_ungrab_input=Ctrl+Alt+U\n"
+        "hotkey_toggle_stats_overlay=\n";
+
+    LauncherConfig fromRc6;
+    std::string error;
+    CHECK_TRUE(fromRc6.loadFromString(rc6Ini, &error));
+    CHECK_TRUE(fromRc6.migrated);
+    CHECK_EQ(fromRc6.profiles.activeProfileId(), std::string("work-4k"));
+    CHECK_TRUE(fromRc6.profiles.find("work-4k") != nullptr);
+    CHECK_EQ(fromRc6.profiles.find("work-4k")->width, 3840);
+    CHECK_EQ(static_cast<int>(fromRc6.displayMode), static_cast<int>(DisplayMode::Combined));
+    CHECK_EQ(fromRc6.computers.computers().size(), static_cast<std::size_t>(1));
+    CHECK_EQ(fromRc6.computers.computers()[0].address, std::string("10.0.0.42"));
+    CHECK_EQ(formatHotkeyChord(*fromRc6.hotkeys.chord(HotkeyAction::ToggleMouseMode)), std::string("Alt+M"));
+    CHECK_EQ(formatHotkeyChord(*fromRc6.hotkeys.chord(HotkeyAction::UngrabInput)), std::string("Ctrl+Alt+U"));
+    CHECK_TRUE(!fromRc6.hotkeys.isEnabled(HotkeyAction::ToggleStatsOverlay));
+    CHECK_EQ(fromRc6.clientPath, std::string("C:\\Tools\\Moonlight.exe"));
+
+    // 2. Current (pre-redesign RC7) launcher.ini with contract hotkey names.
+    const std::string currentRc7Ini =
+        "[launcher]\n"
+        "active_profile=gaming-low-latency\n"
+        "last_host=desk.lan\n"
+        "[profile productivity-444]\n"
+        "name=Productivity 4:4:4\nwidth=2560\nheight=1440\nfps=60\nbitrate=50000\nspanalldisplays=true\n"
+        "[profile gaming-low-latency]\n"
+        "name=Gaming Low-Latency\nwidth=1920\nheight=1080\nfps=120\nbitrate=35000\nspanalldisplays=false\n"
+        "[streamsettings]\n"
+        "hotkey_quit=Ctrl+Alt+Q\n"
+        "hotkey_hud=F9\n";
+    LauncherConfig fromCurrent;
+    CHECK_TRUE(fromCurrent.loadFromString(currentRc7Ini, &error));
+    CHECK_EQ(fromCurrent.profiles.activeProfileId(), std::string("gaming-low-latency"));
+    CHECK_EQ(fromCurrent.profiles.find("gaming-low-latency")->fps, 120);
+    CHECK_EQ(static_cast<int>(fromCurrent.displayMode), static_cast<int>(DisplayMode::One));
+    CHECK_EQ(fromCurrent.computers.computers().size(), static_cast<std::size_t>(1));
+    CHECK_EQ(fromCurrent.computers.computers()[0].address, std::string("desk.lan"));
+    CHECK_EQ(formatHotkeyChord(*fromCurrent.hotkeys.chord(HotkeyAction::Hud)), std::string("F9"));
+
+    // 3. v2 round-trip preserves computers, switches, folder, display mode, shortcuts, profiles.
+    fromRc6.displayMode = DisplayMode::Separate;
+    fromRc6.enableSharedFolder = true;
+    fromRc6.enablePrinter = false;
+    fromRc6.enableMicrophone = true;
+    fromRc6.sharedFolderPath = "C:\\Users\\Alice\\Share";
+    fromRc6.hostSpoolDir = "C:\\Users\\Alice\\PrintSpool";
+    CHECK_TRUE(fromRc6.computers.add("Home Lab", "192.168.1.99", nullptr, &error));
+    const std::string savedV2 = fromRc6.serialize();
+
+    LauncherConfig reloadedV2;
+    CHECK_TRUE(reloadedV2.loadFromString(savedV2, &error));
+    CHECK_TRUE(!reloadedV2.migrated);
+    CHECK_EQ(reloadedV2.computers.computers().size(), static_cast<std::size_t>(2));
+    CHECK_EQ(static_cast<int>(reloadedV2.displayMode), static_cast<int>(DisplayMode::Separate));
+    CHECK_TRUE(reloadedV2.enableSharedFolder);
+    CHECK_TRUE(!reloadedV2.enablePrinter);
+    CHECK_TRUE(reloadedV2.enableMicrophone);
+    CHECK_EQ(reloadedV2.sharedFolderPath, std::string("C:\\Users\\Alice\\Share"));
+    CHECK_EQ(reloadedV2.hostSpoolDir, std::string("C:\\Users\\Alice\\PrintSpool"));
+
+    // 4. Corrupted files: binary garbage, malformed INI, and invalid field values.
+    LauncherConfig corrupted;
+    CHECK_TRUE(!corrupted.loadFromString(std::string("abc\0def", 7), &error));
+    CHECK_TRUE(!corrupted.warnings.empty());
+    CHECK_EQ(corrupted.profiles.profiles().size(), static_cast<std::size_t>(2));
+
+    CHECK_TRUE(!corrupted.loadFromString("[broken section\nno_equals_here\n", &error));
+    CHECK_TRUE(!corrupted.warnings.empty());
+
+    const std::string badFields =
+        "[launcher]\n"
+        "config_version=2\n"
+        "active_profile=does-not-exist\n"
+        "display_mode=diagonal\n"
+        "service_drive=maybe\n"
+        "[computer pc-1]\n"
+        "name=Good\naddress=192.168.1.5\npaired=notabool\n"
+        "[computer pc-2]\n"
+        "name=EmptyAddr\naddress=\n"
+        "[profile p1]\n"
+        "name=Bad\nwidth=notanint\n"
+        "[streamsettings]\n"
+        "hotkey_quit=Ctrl+Alt+Delete\n";
+    CHECK_TRUE(!corrupted.loadFromString(badFields, &error));
+    CHECK_TRUE(corrupted.warnings.size() >= 4);
+    // Valid saved computer survives partial corruption; invalid sections reset safely.
+    CHECK_EQ(corrupted.computers.computers().size(), static_cast<std::size_t>(1));
+    CHECK_EQ(corrupted.computers.computers()[0].address, std::string("192.168.1.5"));
+    CHECK_EQ(corrupted.profiles.profiles().size(), static_cast<std::size_t>(2));
+    CHECK_EQ(formatHotkeyChord(*corrupted.hotkeys.chord(HotkeyAction::Quit)), std::string("Ctrl+Alt+Q"));
+}
+
+void testServiceSessionAndHelpers() {
+    ParsedServiceLine parsed;
+    CHECK_TRUE(parseProductivityServiceLine("PRODUCTIVITY_SERVICE drive ready\r\n", parsed));
+    CHECK_TRUE(parsed.service == ProductivityService::Drive);
+    CHECK_TRUE(parsed.ready);
+    CHECK_EQ(parsed.reason, std::string());
+
+    CHECK_TRUE(parseProductivityServiceLine("PRODUCTIVITY_SERVICE mic unavailable port busy\n", parsed));
+    CHECK_TRUE(parsed.service == ProductivityService::Mic);
+    CHECK_TRUE(!parsed.ready);
+    CHECK_EQ(parsed.reason, std::string("port busy"));
+
+    CHECK_TRUE(parseProductivityServiceLine("PRODUCTIVITY_SERVICE print unavailable host unsupported", parsed));
+    CHECK_TRUE(parsed.service == ProductivityService::Print);
+    CHECK_TRUE(!parsed.ready);
+
+    CHECK_TRUE(!parseProductivityServiceLine("random log line", parsed));
+    CHECK_TRUE(!parseProductivityServiceLine("PRODUCTIVITY_SERVICE unknown ready", parsed));
+    CHECK_TRUE(!parseProductivityServiceLine("PRODUCTIVITY_SERVICE drive maybe", parsed));
+
+    ServiceSessionTracker tracker;
+    CHECK_TRUE(!tracker.active());
+    tracker.beginSession(true, true, false);
+    CHECK_TRUE(tracker.active());
+    CHECK_TRUE(tracker.status(ProductivityService::Drive).state == ServiceRuntimeState::Starting);
+    CHECK_TRUE(tracker.status(ProductivityService::Print).state == ServiceRuntimeState::Starting);
+    CHECK_TRUE(tracker.status(ProductivityService::Mic).state == ServiceRuntimeState::Disabled);
+
+    CHECK_TRUE(tracker.applyClientLine("PRODUCTIVITY_SERVICE drive ready\n"));
+    CHECK_TRUE(tracker.status(ProductivityService::Drive).state == ServiceRuntimeState::Ready);
+    CHECK_EQ(tracker.plainSummary(ProductivityService::Drive), std::string("Shared folder: Ready"));
+
+    CHECK_TRUE(tracker.applyClientLine("PRODUCTIVITY_SERVICE print unavailable host unsupported\n"));
+    CHECK_TRUE(tracker.status(ProductivityService::Print).state == ServiceRuntimeState::Unavailable);
+    CHECK_TRUE(tracker.plainSummary(ProductivityService::Print).find("newer version") != std::string::npos);
+
+    // Disabled service stays disabled even if a line arrives for it.
+    CHECK_TRUE(tracker.applyClientLine("PRODUCTIVITY_SERVICE mic unavailable port busy"));
+    CHECK_TRUE(tracker.status(ProductivityService::Mic).state == ServiceRuntimeState::Disabled);
+
+    CHECK_TRUE(tracker.markHelperFailed(ProductivityService::Drive, "Folder not found."));
+    CHECK_TRUE(tracker.status(ProductivityService::Drive).state == ServiceRuntimeState::Unavailable);
+    CHECK_EQ(tracker.plainSummary(ProductivityService::Drive), std::string("Shared folder: Folder not found."));
+
+    tracker.endSession();
+    CHECK_TRUE(!tracker.active());
+    CHECK_TRUE(tracker.status(ProductivityService::Drive).state == ServiceRuntimeState::Disabled);
+
+    // Token formatting, PIN formatting, mount command, and secret-free helper args.
+    const std::uint8_t sampleBytes[4] = {0x0A, 0xBC, 0x00, 0xFF};
+    const std::string token = formatHexToken(sampleBytes, sizeof(sampleBytes));
+    CHECK_EQ(token, std::string("0abc00ff"));
+    CHECK_EQ(formatPairingPin(42), std::string("0042"));
+    CHECK_EQ(formatPairingPin(12345), std::string("2345"));
+
+    const std::string mountCmd = buildRemoteShareMountCommand(token, 8090, 'Z');
+    CHECK_EQ(mountCmd, std::string("net use Z: http://127.0.0.1:8090/share /user:seconddesk 0abc00ff"));
+
+    const auto webdavArgs = buildWebDavClientHelperArgs("C:\\Share", 8090);
+    CHECK_TRUE(hasFlag(webdavArgs, "--password-stdin"));
+    CHECK_TRUE(!hasFlag(webdavArgs, "--password"));
+    CHECK_TRUE(!hasFlag(webdavArgs, "--token"));
+
+    const auto printArgs = buildPrintClientHelperArgs(9100, "C:\\Spool", true);
+    CHECK_TRUE(hasFlag(printArgs, "--token-stdin"));
+    CHECK_TRUE(!hasFlag(printArgs, "--token"));
+    CHECK_TRUE(hasFlag(printArgs, "--print"));
+
+    const auto micArgs = buildMicClientHelperArgs(9200);
+    CHECK_TRUE(hasFlag(micArgs, "--wait"));
+    CHECK_EQ(flagValue(micArgs, "--transport"), std::string("tcp"));
+
+    const auto hostPrintArgs = buildPrintHostHelperArgs("C:\\HostSpool", 9100);
+    CHECK_TRUE(hasFlag(hostPrintArgs, "--host"));
+    CHECK_TRUE(hasFlag(hostPrintArgs, "--token-stdin"));
+
+    const auto hostMicArgs = buildMicHostHelperArgs(9200);
+    CHECK_TRUE(hasFlag(hostMicArgs, "--host"));
+    CHECK_EQ(flagValue(hostMicArgs, "--bind"), std::string("127.0.0.1:9200"));
+}
+
+void testShortcutRecordingAndConflicts() {
+    HotkeyManager manager;
+    // Modifier-only press gives incomplete preview.
+    RecordedKeyInput modOnly;
+    modOnly.ctrl = true;
+    modOnly.alt = true;
+    HotkeyRecordResult preview = evaluateRecordedKey(manager, HotkeyAction::Quit, modOnly);
+    CHECK_TRUE(!preview.complete);
+    CHECK_EQ(preview.formatted, std::string("Ctrl+Alt+..."));
+
+    // Valid non-conflicting chord.
+    RecordedKeyInput valid;
+    valid.ctrl = true;
+    valid.shift = true;
+    valid.keyName = "F10";
+    HotkeyRecordResult ok = evaluateRecordedKey(manager, HotkeyAction::Quit, valid);
+    CHECK_TRUE(ok.complete);
+    CHECK_TRUE(ok.valid);
+    CHECK_TRUE(!ok.conflict);
+    CHECK_EQ(ok.formatted, std::string("Ctrl+Shift+F10"));
+
+    // Bare function key is allowed.
+    RecordedKeyInput bareF9;
+    bareF9.keyName = "F9";
+    HotkeyRecordResult f9 = evaluateRecordedKey(manager, HotkeyAction::Hud, bareF9);
+    CHECK_TRUE(f9.complete);
+    CHECK_TRUE(f9.valid);
+    CHECK_TRUE(!f9.conflict);
+    CHECK_EQ(f9.formatted, std::string("F9"));
+
+    // Bare letter is rejected.
+    RecordedKeyInput bareLetter;
+    bareLetter.keyName = "Q";
+    HotkeyRecordResult bad = evaluateRecordedKey(manager, HotkeyAction::Quit, bareLetter);
+    CHECK_TRUE(bad.complete);
+    CHECK_TRUE(!bad.valid);
+    CHECK_TRUE(!bad.message.empty());
+
+    // Ctrl+Alt+Delete is rejected.
+    RecordedKeyInput cad;
+    cad.ctrl = true;
+    cad.alt = true;
+    cad.keyName = "Delete";
+    HotkeyRecordResult badCad = evaluateRecordedKey(manager, HotkeyAction::Quit, cad);
+    CHECK_TRUE(badCad.complete);
+    CHECK_TRUE(!badCad.valid);
+    CHECK_TRUE(badCad.message.find("Ctrl+Alt+Delete") != std::string::npos);
+
+    // Conflict with another action (default Simple preset uses Ctrl+Alt+M for ToggleMouseMode).
+    RecordedKeyInput dup;
+    dup.ctrl = true;
+    dup.alt = true;
+    dup.keyName = "M";
+    HotkeyRecordResult conflict = evaluateRecordedKey(manager, HotkeyAction::Quit, dup);
+    CHECK_TRUE(conflict.complete);
+    CHECK_TRUE(conflict.valid);
+    CHECK_TRUE(conflict.conflict);
+    CHECK_TRUE(conflict.conflictingAction == HotkeyAction::ToggleMouseMode);
+    CHECK_TRUE(conflict.message.find("Ctrl+Alt+M") != std::string::npos);
+
+    // Recording the same chord on the action that already owns it is NOT a conflict.
+    HotkeyRecordResult same = evaluateRecordedKey(manager, HotkeyAction::ToggleMouseMode, dup);
+    CHECK_TRUE(same.valid);
+    CHECK_TRUE(!same.conflict);
+
+    // Virtual-Key mapping.
+    CHECK_EQ(virtualKeyToHotkeyName(0x51U), std::string("Q"));
+    CHECK_EQ(virtualKeyToHotkeyName(0x78U), std::string("F9"));
+    CHECK_EQ(virtualKeyToHotkeyName(0x2EU), std::string("Delete"));
+    CHECK_EQ(virtualKeyToHotkeyName(0x11U), std::string());  // VK_CONTROL ignored
+}
+
+void testLayoutCheckAndPng() {
+    const UiRect container{0, 0, 800, 600};
+    std::vector<UiControlBox> clean = {
+        {1, "Connect", {10, 10, 110, 44}, true},
+        {2, "Pair", {120, 10, 220, 44}, true},
+        {3, "HiddenOverlap", {10, 10, 50, 50}, false},
+    };
+    CHECK_EQ(checkControlLayout(container, clean).size(), static_cast<std::size_t>(0));
+
+    std::vector<UiControlBox> broken = {
+        {1, "A", {10, 10, 120, 44}, true},
+        {2, "B", {100, 20, 200, 54}, true},      // overlaps A
+        {3, "CutOff", {750, 10, 820, 44}, true}, // extends past right=800
+        {4, "Empty", {10, 60, 10, 90}, true},    // zero width
+    };
+    const auto issues = checkControlLayout(container, broken);
+    CHECK_EQ(issues.size(), static_cast<std::size_t>(3));
+
+    // PNG writer produces a valid PNG header and chunks.
+    const std::vector<std::uint8_t> pixels(4 * 3 * 3, 0x42U);
+    std::vector<std::uint8_t> png;
+    CHECK_TRUE(encodeRgbPng(4, 3, pixels.data(), pixels.size(), png));
+    CHECK_TRUE(png.size() > 33);
+    CHECK_EQ(png[0], static_cast<std::uint8_t>(0x89U));
+    CHECK_EQ(png[1], static_cast<std::uint8_t>('P'));
+    CHECK_EQ(png[2], static_cast<std::uint8_t>('N'));
+    CHECK_EQ(png[3], static_cast<std::uint8_t>('G'));
+    CHECK_EQ(png[19], static_cast<std::uint8_t>(4));  // width low byte in IHDR
+    CHECK_EQ(png[23], static_cast<std::uint8_t>(3));  // height low byte in IHDR
+    CHECK_TRUE(!encodeRgbPng(0, 3, pixels.data(), 0, png));
+
+    // Plain host summary & PIN page URL.
+    SunshineStatus status;
+    status.service = ServiceState::Running;
+    status.health = SunshineHealth::Ready;
+    CHECK_TRUE(status.plainSummary().find("Sunshine") == std::string::npos);
+    CHECK_TRUE(status.plainSummary().find("LocalSystem") == std::string::npos);
+    CHECK_EQ(SunshineStatusController::defaultPinPageUrl(), std::string("https://127.0.0.1:47990/pin"));
+}
+
 }  // namespace
 
 int main() {
@@ -759,6 +1212,12 @@ int main() {
         testHotkeyManager();
         testSunshineController();
         testPluginRegistry();
+        testStreamCommandLines();
+        testComputerStoreEditing();
+        testConfigMigrationAndCorruption();
+        testServiceSessionAndHelpers();
+        testShortcutRecordingAndConflicts();
+        testLayoutCheckAndPng();
     } catch (const std::exception& exception) {
         std::cerr << "Unhandled exception: " << exception.what() << "\n";
         return 1;

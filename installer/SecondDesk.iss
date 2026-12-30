@@ -100,6 +100,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"
+Name: "webclient_http"; Description: "Allow Windows to mount shared folders over local HTTP (sets WebClient BasicAuthLevel=2 on this host PC; restored on uninstall)"; GroupDescription: "Remote PC shared folder support (Host):"; Flags: unchecked; Check: RoleIncludesHost
 Name: "drivers"; Description: "Open driver manager for optional Phase 3 driver add-ons (third-party, mere aggregate)"; GroupDescription: "Optional Phase 3 driver add-ons:"; Flags: unchecked
 Name: "drivers\sudovda"; Description: "Show SudoVDA notice only; download the official installer yourself (Host Only or Workstation)"; Flags: unchecked
 Name: "drivers\usbipd"; Description: "Show usbipd-win notice only; download the official installer yourself (Client Only)"; Flags: unchecked
@@ -436,12 +437,65 @@ begin
     RaiseException('The Sunshine host uninstaller returned code ' + IntToStr(ResultCode) + '. See log: ' + LogFile);
 end;
 
+procedure ConfigureWebClientBasicAuth();
+var
+  OldValue: Cardinal;
+  Existed: Boolean;
+begin
+  if (not RoleIncludesHost()) or (not WizardIsTaskSelected('webclient_http')) then
+    Exit;
+  Existed := RegQueryDWordValue(HKEY_LOCAL_MACHINE,
+    'SYSTEM\CurrentControlSet\Services\WebClient\Parameters', 'BasicAuthLevel', OldValue);
+  RegWriteDWordValue(HKEY_LOCAL_MACHINE, 'Software\SecondDesk', 'WebClientBasicAuthModified', 1);
+  if Existed then
+  begin
+    RegWriteDWordValue(HKEY_LOCAL_MACHINE, 'Software\SecondDesk', 'WebClientBasicAuthExisted', 1);
+    RegWriteDWordValue(HKEY_LOCAL_MACHINE, 'Software\SecondDesk', 'WebClientBasicAuthOldValue', OldValue);
+    Log('SecondDesk: saved previous WebClient BasicAuthLevel=' + IntToStr(OldValue));
+  end
+  else
+  begin
+    RegWriteDWordValue(HKEY_LOCAL_MACHINE, 'Software\SecondDesk', 'WebClientBasicAuthExisted', 0);
+    Log('SecondDesk: WebClient BasicAuthLevel was not previously set');
+  end;
+  if not RegWriteDWordValue(HKEY_LOCAL_MACHINE,
+    'SYSTEM\CurrentControlSet\Services\WebClient\Parameters', 'BasicAuthLevel', 2) then
+    Log('SecondDesk: warning - could not set WebClient BasicAuthLevel=2')
+  else
+    Log('SecondDesk: set WebClient BasicAuthLevel=2 for local HTTP shared folder mounting');
+end;
+
+procedure RestoreWebClientBasicAuth();
+var
+  Modified, Existed, OldValue: Cardinal;
+begin
+  if not RegQueryDWordValue(HKEY_LOCAL_MACHINE, 'Software\SecondDesk', 'WebClientBasicAuthModified', Modified) then
+    Exit;
+  if Modified <> 1 then
+    Exit;
+  if RegQueryDWordValue(HKEY_LOCAL_MACHINE, 'Software\SecondDesk', 'WebClientBasicAuthExisted', Existed) and
+     (Existed = 1) and
+     RegQueryDWordValue(HKEY_LOCAL_MACHINE, 'Software\SecondDesk', 'WebClientBasicAuthOldValue', OldValue) then
+  begin
+    RegWriteDWordValue(HKEY_LOCAL_MACHINE,
+      'SYSTEM\CurrentControlSet\Services\WebClient\Parameters', 'BasicAuthLevel', OldValue);
+    Log('SecondDesk: restored previous WebClient BasicAuthLevel=' + IntToStr(OldValue));
+  end
+  else
+  begin
+    RegDeleteValue(HKEY_LOCAL_MACHINE,
+      'SYSTEM\CurrentControlSet\Services\WebClient\Parameters', 'BasicAuthLevel');
+    Log('SecondDesk: removed WebClient BasicAuthLevel added during installation');
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
     RegWriteStringValue(HKEY_LOCAL_MACHINE, 'Software\SecondDesk', 'Role', SelectedRoleValue());
     InstallSunshineHost();
+    ConfigureWebClientBasicAuth();
     RunDriverAddons();
   end;
 end;
@@ -449,5 +503,8 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
+  begin
+    RestoreWebClientBasicAuth();
     UninstallSunshineHost();
+  end;
 end;
