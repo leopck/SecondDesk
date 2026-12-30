@@ -187,7 +187,7 @@ void ThisPcView::onPaint(HDC dc, const RECT& client) {
         dotColor = pal.warning;
     }
 
-    const int statusY = l.hostToggle.bottom + S(14);
+    const int statusY = l.hostToggle.bottom + S(12);
     const int dotSize = S(10);
     RECT dot{l.hostCard.left + S(18), statusY + S(6), l.hostCard.left + S(18) + dotSize, statusY + S(6) + dotSize};
     fillRoundedRect(dc, dot, dotSize / 2, dotColor, dotColor, 0);
@@ -198,9 +198,15 @@ void ThisPcView::onPaint(HDC dc, const RECT& client) {
 
     if (!hostError_.empty()) {
         drawTextLine(dc, hostError_,
-                     RECT{l.hostCard.left + S(18), statusY + S(28), l.hostCard.right - S(16),
-                          l.hostCard.bottom - S(10)},
+                     RECT{l.hostCard.left + S(18), statusY + S(26), l.hostCard.right - S(16),
+                          l.hostCard.bottom - S(8)},
                      pal.danger, app_.fonts.get(FontRole::SmallBold),
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    } else if (app_.hostSharing.has_value()) {
+        drawTextLine(dc, widen(core::plainHostSharingSummary(*app_.hostSharing)),
+                     RECT{l.hostCard.left + S(18), statusY + S(26), l.hostCard.right - S(16),
+                          l.hostCard.bottom - S(8)},
+                     pal.textMuted, app_.fonts.get(FontRole::Small),
                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 

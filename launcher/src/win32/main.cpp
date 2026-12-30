@@ -36,6 +36,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
                 handledMode = true;
                 break;
             }
+            if (arg == L"--enable-host-sharing") {
+                std::wstring overridePath;
+                if (i + 2 < argc && std::wstring(argv[i + 1]) == L"--config-path") {
+                    overridePath = argv[i + 2];
+                }
+                std::wstring message;
+                const bool ok =
+                    seconddesk::win32::Win32SunshineBackend::enableHostSharingAndRestart(overridePath, message);
+                exitCode = ok ? 0 : 1;
+                handledMode = true;
+                break;
+            }
             if (arg == L"--ui-test") {
                 if (i + 1 >= argc || std::wstring(argv[i + 1]).empty()) {
                     exitCode = 2;

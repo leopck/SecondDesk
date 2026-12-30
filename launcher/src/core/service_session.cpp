@@ -106,28 +106,28 @@ bool parseProductivityServiceLine(std::string_view line, ParsedServiceLine& out)
     return false;
 }
 
-std::string plainServiceReason(ProductivityService service, std::string_view rawReason) {
+std::string plainServiceReason(ProductivityService, std::string_view rawReason) {
     const std::string lower = lowerAscii(trimText(rawReason));
     if (lower.empty()) {
-        return "Not available on the remote computer.";
+        return "Not available on the other PC.";
     }
-    if (lower.find("host unsupported") != std::string::npos) {
-        return "The remote computer needs a newer version of SecondDesk.";
+    if (lower.find("host-disabled") != std::string::npos ||
+        lower.find("host disabled") != std::string::npos ||
+        lower.find("rejected") != std::string::npos ||
+        lower.find("disabled") != std::string::npos) {
+        return "The other PC does not allow this. Run the SecondDesk setup there and turn on sharing.";
     }
-    if (lower.find("port busy") != std::string::npos) {
-        return "Another program is using the local port.";
+    if (lower.find("host unsupported") != std::string::npos ||
+        lower.find("host-unsupported") != std::string::npos) {
+        return "The other PC needs a newer version of SecondDesk.";
     }
-    if (lower.find("connection lost") != std::string::npos) {
+    if (lower.find("port busy") != std::string::npos ||
+        lower.find("port-busy") != std::string::npos) {
+        return "Another program on this PC is already using that port.";
+    }
+    if (lower.find("connection lost") != std::string::npos ||
+        lower.find("connection-lost") != std::string::npos) {
         return "Connection was interrupted; retrying automatically.";
-    }
-    if (lower.find("rejected") != std::string::npos || lower.find("disabled") != std::string::npos) {
-        if (service == ProductivityService::Mic) {
-            return "Turn on microphone sharing on the remote computer.";
-        }
-        if (service == ProductivityService::Print) {
-            return "Turn on printer sharing on the remote computer.";
-        }
-        return "Turn on folder sharing on the remote computer.";
     }
     return trimText(rawReason);
 }

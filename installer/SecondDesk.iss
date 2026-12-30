@@ -100,7 +100,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"
-Name: "webclient_http"; Description: "Allow Windows to mount shared folders over local HTTP (sets WebClient BasicAuthLevel=2 on this host PC; restored on uninstall)"; GroupDescription: "Remote PC shared folder support (Host):"; Flags: unchecked; Check: RoleIncludesHost
+Name: "host_sharing"; Description: "Let approved devices share a folder, printer, or microphone with this PC"; GroupDescription: "Remote PC sharing (Host):"; Check: RoleIncludesHost
+Name: "webclient_http"; Description: "Allow Windows to mount shared folders over local HTTP (sets WebClient BasicAuthLevel=2 on this host PC; restored on uninstall)"; GroupDescription: "Remote PC sharing (Host):"; Flags: unchecked; Check: RoleIncludesHost
 Name: "drivers"; Description: "Open driver manager for optional Phase 3 driver add-ons (third-party, mere aggregate)"; GroupDescription: "Optional Phase 3 driver add-ons:"; Flags: unchecked
 Name: "drivers\sudovda"; Description: "Show SudoVDA notice only; download the official installer yourself (Host Only or Workstation)"; Flags: unchecked
 Name: "drivers\usbipd"; Description: "Show usbipd-win notice only; download the official installer yourself (Client Only)"; Flags: unchecked
@@ -437,6 +438,23 @@ begin
     RaiseException('The Sunshine host uninstaller returned code ' + IntToStr(ResultCode) + '. See log: ' + LogFile);
 end;
 
+procedure ConfigureHostSharing();
+var
+  LauncherPath: String;
+  ResultCode: Integer;
+begin
+  if (not RoleIncludesHost()) or (not WizardIsTaskSelected('host_sharing')) then
+    Exit;
+  LauncherPath := ExpandConstant('{app}\SecondDeskLauncher.exe');
+  if not FileExists(LauncherPath) then
+    RaiseException('Cannot configure host sharing because SecondDeskLauncher.exe is missing.');
+  Log('SecondDesk: enabling productivity_drive, productivity_print, and productivity_mic in sunshine.conf if unset');
+  if not Exec(LauncherPath, '--enable-host-sharing', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    RaiseException('Could not start SecondDeskLauncher to update host sharing settings.');
+  if ResultCode <> 0 then
+    RaiseException('Enabling host sharing in sunshine.conf failed with code ' + IntToStr(ResultCode) + '.');
+end;
+
 procedure ConfigureWebClientBasicAuth();
 var
   OldValue: Cardinal;
@@ -495,6 +513,7 @@ begin
   begin
     RegWriteStringValue(HKEY_LOCAL_MACHINE, 'Software\SecondDesk', 'Role', SelectedRoleValue());
     InstallSunshineHost();
+    ConfigureHostSharing();
     ConfigureWebClientBasicAuth();
     RunDriverAddons();
   end;

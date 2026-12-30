@@ -9,6 +9,7 @@ option(SECONDDESK_BUILD_WIN32_GUI "Build the native Windows SecondDeskLauncher G
 
 add_library(seconddesk_launcher_core STATIC
     src/core/computer_store.cpp
+    src/core/host_sharing_config.cpp
     src/core/hotkey_manager.cpp
     src/core/ini.cpp
     src/core/launcher_config.cpp

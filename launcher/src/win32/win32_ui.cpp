@@ -245,6 +245,7 @@ void AppContext::refreshHostStatus() {
     if (controller) {
         controller->refresh();
     }
+    hostSharing = Win32SunshineBackend::tryReadHostSharingState();
 }
 
 core::SunshineStatus AppContext::currentHostStatus() const {
@@ -1351,6 +1352,11 @@ int runUiTest(HINSTANCE instance, const std::wstring& outputDir) {
     app.testHostStatus.service = core::ServiceState::Running;
     app.testHostStatus.httpsReachable = true;
     app.testHostStatus.health = core::SunshineHealth::Ready;
+    core::HostSharingState sampleSharing;
+    sampleSharing.drive = true;
+    sampleSharing.print = true;
+    sampleSharing.mic = true;
+    app.hostSharing = sampleSharing;
     app.hostHelpers.printRunning = false;
     app.hostHelpers.micRunning = false;
 

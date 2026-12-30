@@ -29,6 +29,58 @@ function Assert-File {
     }
 }
 
+function Get-SunshineConfigPath {
+    $regPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\SunshineService'
+    if (Test-Path -LiteralPath $regPath) {
+        $image = (Get-ItemProperty -LiteralPath $regPath -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+        if ($image) {
+            $exe = if ($image.TrimStart().StartsWith('"')) {
+                ($image.TrimStart() -split '"')[1]
+            } else {
+                ($image.TrimStart() -split '\s+')[0]
+            }
+            if ($exe) {
+                $dir = Split-Path -Path $exe -Parent
+                if ((Split-Path -Path $dir -Leaf) -ieq 'tools') {
+                    $dir = Split-Path -Path $dir -Parent
+                }
+                if ($dir) {
+                    return Join-Path $dir 'config\sunshine.conf'
+                }
+            }
+        }
+    }
+    return Join-Path $env:ProgramFiles 'Sunshine\config\sunshine.conf'
+}
+
+function Assert-SunshineSharingKeys {
+    param(
+        [Parameter(Mandatory = $true)][string]$ConfigPath,
+        [Parameter(Mandatory = $true)][bool]$ExpectEnabled,
+        [string[]]$RequiredLines = @()
+    )
+    Assert-File $ConfigPath
+    $content = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8
+    foreach ($key in 'productivity_drive', 'productivity_print', 'productivity_mic') {
+        $enabledPattern = "(?m)^\s*$key\s*=\s*enabled\s*$"
+        $anyPattern = "(?m)^\s*$key\s*="
+        if ($ExpectEnabled) {
+            if ($content -notmatch $enabledPattern) {
+                throw "Expected '$key = enabled' in $ConfigPath. Contents:`n$content"
+            }
+        } else {
+            if ($content -match $anyPattern) {
+                throw "Did not expect '$key' to be set in $ConfigPath when host_sharing is off. Contents:`n$content"
+            }
+        }
+    }
+    foreach ($line in $RequiredLines) {
+        if (-not $content.Contains($line)) {
+            throw "Expected preserved line '$line' in $ConfigPath. Contents:`n$content"
+        }
+    }
+}
+
 function Wait-SunshineHttps {
     param([Parameter(Mandatory = $true)][string]$Role)
     $response = Join-Path $logDir "sunshine-$Role-response.html"
@@ -134,6 +186,15 @@ function Test-Role {
     Write-Host "Testing silent install for role $Role"
     $installDir = Join-Path $env:ProgramFiles "SecondDeskSmoke\$Role"
     $setupLog = Join-Path $logDir "setup-$Role.log"
+    $defaultConf = Join-Path $env:ProgramFiles 'Sunshine\config\sunshine.conf'
+    $seededLines = @()
+    if ($Role -eq 'workstation') {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Path $defaultConf -Parent) | Out-Null
+        $seededLines = @('# SecondDesk smoke comment', 'sunshine_name = SecondDeskSmokeHost')
+        [IO.File]::WriteAllText($defaultConf, ($seededLines -join "`r`n") + "`r`n", (New-Object Text.UTF8Encoding($false)))
+    } elseif ($Role -eq 'host' -and (Test-Path -LiteralPath $defaultConf)) {
+        Remove-Item -LiteralPath $defaultConf -Force
+    }
     $arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /ROLE=$Role /DIR=`"$installDir`" /LOG=`"$setupLog`""
     Invoke-Setup -FilePath $SetupPath -Arguments $arguments
 
@@ -158,7 +219,34 @@ function Test-Role {
         if (-not (Get-Service -Name SunshineService -ErrorAction SilentlyContinue)) {
             throw 'SunshineService was not registered.'
         }
+        $sunshineConf = Get-SunshineConfigPath
+        Assert-SunshineSharingKeys -ConfigPath $sunshineConf -ExpectEnabled $true -RequiredLines $seededLines
+        Write-Host "Verified productivity sharing keys in $sunshineConf for default role $Role"
         Wait-SunshineHttps -Role $Role
+
+        if ($Role -eq 'host') {
+            # Verify an upgrade with host_sharing checked preserves an explicit user override and custom lines.
+            $overrideContent = @(
+                '# User upgrade comment'
+                'min_log_level = info'
+                'productivity_drive = enabled'
+                'productivity_print = enabled'
+                'productivity_mic = disabled'
+            ) -join "`r`n"
+            [IO.File]::WriteAllText($sunshineConf, $overrideContent + "`r`n", (New-Object Text.UTF8Encoding($false)))
+            $upgradeLog = Join-Path $logDir "setup-host-upgrade.log"
+            $upgradeArgs = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /ROLE=host /DIR=`"$installDir`" /LOG=`"$upgradeLog`""
+            Invoke-Setup -FilePath $SetupPath -Arguments $upgradeArgs
+            $afterUpgrade = Get-Content -LiteralPath $sunshineConf -Raw -Encoding UTF8
+            if ($afterUpgrade -notmatch '(?m)^\s*productivity_mic\s*=\s*disabled\s*$') {
+                throw "Upgrade overrode user's explicit productivity_mic = disabled in $sunshineConf"
+            }
+            if (-not $afterUpgrade.Contains('# User upgrade comment') -or -not $afterUpgrade.Contains('min_log_level = info')) {
+                throw "Upgrade dropped custom lines in $sunshineConf"
+            }
+            Wait-SunshineHttps -Role 'host-upgrade'
+            Write-Host 'Verified upgrade preserved user sharing override and custom lines'
+        }
     }
     else {
         if (Test-Path -LiteralPath (Join-Path $installDir 'host\sunshine\Sunshine-Windows-AMD64-installer.msi')) {
@@ -191,11 +279,47 @@ function Test-Role {
     Write-Host "Silent uninstall removed the files and service for role $Role"
 }
 
+function Test-HostSharingDisabled {
+    Write-Host 'Testing silent host install with host_sharing turned off'
+    $installDir = Join-Path $env:ProgramFiles 'SecondDeskSmoke\host-no-sharing'
+    $setupLog = Join-Path $logDir 'setup-host-no-sharing.log'
+    $defaultConf = Join-Path $env:ProgramFiles 'Sunshine\config\sunshine.conf'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Path $defaultConf -Parent) | Out-Null
+    $seeded = @('# Sharing disabled smoke test', 'sunshine_name = SharingOffHost')
+    [IO.File]::WriteAllText($defaultConf, ($seeded -join "`r`n") + "`r`n", (New-Object Text.UTF8Encoding($false)))
+
+    $arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /ROLE=host /MERGETASKS=`"!host_sharing`" /DIR=`"$installDir`" /LOG=`"$setupLog`""
+    Invoke-Setup -FilePath $SetupPath -Arguments $arguments
+
+    if (-not (Get-Service -Name SunshineService -ErrorAction SilentlyContinue)) {
+        throw 'SunshineService was not registered for host-no-sharing test.'
+    }
+    $sunshineConf = Get-SunshineConfigPath
+    Assert-SunshineSharingKeys -ConfigPath $sunshineConf -ExpectEnabled $false -RequiredLines $seeded
+    Wait-SunshineHttps -Role 'host-no-sharing'
+    Write-Host "Verified host_sharing=off left $sunshineConf untouched and service reachable"
+
+    $uninstaller = Join-Path $installDir 'unins000.exe'
+    Assert-File $uninstaller
+    $uninstallLog = Join-Path $logDir 'uninstall-host-no-sharing.log'
+    Invoke-Setup -FilePath $uninstaller -Arguments "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$uninstallLog`""
+    for ($attempt = 0; $attempt -lt 30 -and (Test-Path -LiteralPath $uninstaller); ++$attempt) {
+        Start-Sleep -Seconds 1
+    }
+    if (Get-Service -Name SunshineService -ErrorAction SilentlyContinue) {
+        throw 'SunshineService remains after host-no-sharing uninstall.'
+    }
+    if (Test-Path -LiteralPath $sunshineConf) {
+        Remove-Item -LiteralPath $sunshineConf -Force -ErrorAction SilentlyContinue
+    }
+}
+
 try {
     $SetupPath = (Resolve-Path -LiteralPath $SetupPath).Path
     foreach ($role in 'workstation', 'client', 'host') {
         Test-Role -Role $role
     }
+    Test-HostSharingDisabled
     Write-Host 'All installer role tests passed.'
 }
 finally {

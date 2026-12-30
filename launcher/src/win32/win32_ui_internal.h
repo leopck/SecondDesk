@@ -5,6 +5,7 @@
 #endif
 
 #include "core/computer_store.h"
+#include "core/host_sharing_config.h"
 #include "core/hotkey_manager.h"
 #include "core/launcher_config.h"
 #include "core/plugin_registry.h"
@@ -21,6 +22,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -213,6 +215,7 @@ struct AppContext {
     WinHttpHttpsProbe probe;
     std::unique_ptr<core::SunshineStatusController> controller;
     core::SunshineStatus testHostStatus;
+    std::optional<core::HostSharingState> hostSharing;
     HWND mainWindow = nullptr;
     std::function<void()> onStateChanged;
     std::function<void()> onStatusChanged;

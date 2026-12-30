@@ -4,10 +4,12 @@
 #define NOMINMAX
 #endif
 
+#include "core/host_sharing_config.h"
 #include "core/sunshine_controller.h"
 
 #include <windows.h>
 
+#include <optional>
 #include <string>
 
 namespace seconddesk::win32 {
@@ -26,6 +28,9 @@ public:
 
     static constexpr const wchar_t* kServiceName = L"SunshineService";
     static bool performServiceAction(const std::wstring& action, std::wstring& message);
+    static std::wstring resolveHostConfigPath();
+    static std::optional<core::HostSharingState> tryReadHostSharingState();
+    static bool enableHostSharingAndRestart(const std::wstring& overrideConfigPath, std::wstring& message);
 };
 
 class WinHttpHttpsProbe final : public core::LocalHttpsProbe {

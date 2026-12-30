@@ -7,6 +7,7 @@
 #include <winhttp.h>
 
 #include <algorithm>
+#include <cwctype>
 
 namespace seconddesk::win32 {
 namespace {
@@ -198,6 +199,13 @@ core::ServiceOperationResult Win32SunshineBackend::restart() {
     if (!QueryServiceStatus(service, &serviceStatus)) {
         return failureForError(GetLastError(), L"restart");
     }
+    // Wait briefly if the service is still finishing startup (e.g., right after MSI install).
+    for (int wait = 0; wait < 25 && serviceStatus.dwCurrentState == SERVICE_START_PENDING; ++wait) {
+        Sleep(200);
+        if (!QueryServiceStatus(service, &serviceStatus)) {
+            break;
+        }
+    }
     const core::ServiceState state = core::parseScmServiceState(serviceStatus.dwCurrentState);
     if (state != core::ServiceState::Stopped && state != core::ServiceState::StopPending &&
         state != core::ServiceState::Unknown && state != core::ServiceState::NotFound) {
@@ -210,7 +218,7 @@ core::ServiceOperationResult Win32SunshineBackend::restart() {
     }
     if (state != core::ServiceState::Stopped) {
         bool stopped = false;
-        for (int attempt = 0; attempt < 30; ++attempt) {
+        for (int attempt = 0; attempt < 75; ++attempt) {
             SERVICE_STATUS poll{};
             if (!QueryServiceStatus(service, &poll)) {
                 break;
@@ -219,12 +227,15 @@ core::ServiceOperationResult Win32SunshineBackend::restart() {
                 stopped = true;
                 break;
             }
+            if (poll.dwCurrentState == SERVICE_RUNNING && attempt == 5) {
+                ControlService(service, SERVICE_CONTROL_STOP, &poll);
+            }
             Sleep(200);
         }
         if (!stopped) {
             core::ServiceOperationResult result;
             result.ok = false;
-            result.message = "Timed out waiting for SunshineService to stop.";
+            result.message = "Timed out waiting for the host service to stop.";
             return result;
         }
     }
@@ -294,6 +305,148 @@ bool Win32SunshineBackend::performServiceAction(const std::wstring& action, std:
     }
     message = widen(result.message);
     return result.ok;
+}
+
+namespace {
+
+bool equalsIgnoreCase(const std::wstring& a, const wchar_t* b) {
+    if (b == nullptr) {
+        return false;
+    }
+    const std::wstring bs(b);
+    if (a.size() != bs.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (std::towlower(a[i]) != std::towlower(bs[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::wstring extractImageExecutable(const std::wstring& imagePath) {
+    std::wstring trimmed = imagePath;
+    while (!trimmed.empty() && std::iswspace(trimmed.front()) != 0) {
+        trimmed.erase(trimmed.begin());
+    }
+    if (trimmed.empty()) {
+        return {};
+    }
+    if (trimmed.front() == L'"') {
+        const std::size_t endQuote = trimmed.find(L'"', 1);
+        if (endQuote != std::wstring::npos) {
+            return trimmed.substr(1, endQuote - 1);
+        }
+        return trimmed.substr(1);
+    }
+    const std::size_t exePos = trimmed.find(L".exe");
+    if (exePos != std::wstring::npos) {
+        return trimmed.substr(0, exePos + 4);
+    }
+    const std::size_t space = trimmed.find(L' ');
+    return space == std::wstring::npos ? trimmed : trimmed.substr(0, space);
+}
+
+bool readRawFileBytes(const std::wstring& path, std::string& out) {
+    out.clear();
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 || size.QuadPart > 16 * 1024 * 1024) {
+        CloseHandle(file);
+        return false;
+    }
+    out.resize(static_cast<std::size_t>(size.QuadPart));
+    std::size_t offset = 0;
+    while (offset < out.size()) {
+        DWORD read = 0;
+        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(out.size() - offset, 1024 * 1024));
+        if (!ReadFile(file, out.data() + offset, chunk, &read, nullptr)) {
+            CloseHandle(file);
+            out.clear();
+            return false;
+        }
+        if (read == 0) {
+            break;
+        }
+        offset += read;
+    }
+    CloseHandle(file);
+    out.resize(offset);
+    return true;
+}
+
+}  // namespace
+
+std::wstring Win32SunshineBackend::resolveHostConfigPath() {
+    wchar_t imageBuf[1024] = {};
+    DWORD imageSize = sizeof(imageBuf);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\SunshineService",
+                     L"ImagePath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, imageBuf,
+                     &imageSize) == ERROR_SUCCESS) {
+        const std::wstring exePath = extractImageExecutable(imageBuf);
+        if (!exePath.empty()) {
+            std::wstring dir = directoryOf(exePath);
+            if (equalsIgnoreCase(fileNameOf(dir), L"tools")) {
+                dir = directoryOf(dir);
+            }
+            if (!dir.empty()) {
+                return joinPath(dir, L"config\\sunshine.conf");
+            }
+        }
+    }
+    return joinPath(getProgramFilesDir(), L"Sunshine\\config\\sunshine.conf");
+}
+
+std::optional<core::HostSharingState> Win32SunshineBackend::tryReadHostSharingState() {
+    std::string text;
+    if (!readUtf8File(resolveHostConfigPath(), text)) {
+        return std::nullopt;
+    }
+    return core::parseHostSharingConfig(text);
+}
+
+bool Win32SunshineBackend::enableHostSharingAndRestart(const std::wstring& overrideConfigPath,
+                                                       std::wstring& message) {
+    const std::wstring configPath =
+        overrideConfigPath.empty() ? resolveHostConfigPath() : overrideConfigPath;
+    const std::wstring configDir = directoryOf(configPath);
+    if (!ensureDirectory(configDir)) {
+        message = L"Could not create host configuration folder: " + configDir;
+        return false;
+    }
+
+    std::string existing;
+    if (fileExists(configPath) && !readRawFileBytes(configPath, existing)) {
+        message = L"Could not read host configuration file: " + configPath;
+        return false;
+    }
+
+    bool changed = false;
+    const std::string updated = core::enableHostSharingIfMissing(existing, &changed);
+    if (changed) {
+        if (!writeUtf8File(configPath, updated)) {
+            message = L"Could not write host configuration file: " + configPath;
+            return false;
+        }
+    }
+
+    if (changed && overrideConfigPath.empty()) {
+        Win32SunshineBackend backend;
+        const core::ServiceOperationResult restartResult = backend.restart();
+        if (!restartResult.ok) {
+            message = widen(restartResult.message);
+            return false;
+        }
+    }
+
+    message = changed ? L"Host sharing settings updated." : L"Host sharing settings already configured.";
+    return true;
 }
 
 core::LocalHttpsProbe::Result WinHttpHttpsProbe::probe(const std::string& url, int timeoutMs) {

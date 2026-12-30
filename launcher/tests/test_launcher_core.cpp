@@ -1,4 +1,5 @@
 #include "core/computer_store.h"
+#include "core/host_sharing_config.h"
 #include "core/hotkey_manager.h"
 #include "core/ini.h"
 #include "core/launcher_config.h"
@@ -1044,7 +1045,20 @@ void testServiceSessionAndHelpers() {
 
     CHECK_TRUE(tracker.applyClientLine("PRODUCTIVITY_SERVICE print unavailable host unsupported\n"));
     CHECK_TRUE(tracker.status(ProductivityService::Print).state == ServiceRuntimeState::Unavailable);
-    CHECK_TRUE(tracker.plainSummary(ProductivityService::Print).find("newer version") != std::string::npos);
+    CHECK_EQ(tracker.plainSummary(ProductivityService::Print),
+             std::string("Printer: The other PC needs a newer version of SecondDesk."));
+
+    CHECK_TRUE(tracker.applyClientLine("PRODUCTIVITY_SERVICE drive unavailable host-disabled\n"));
+    CHECK_EQ(tracker.plainSummary(ProductivityService::Drive),
+             std::string("Shared folder: The other PC does not allow this. Run the SecondDesk setup there and turn on sharing."));
+
+    CHECK_TRUE(tracker.applyClientLine("PRODUCTIVITY_SERVICE drive unavailable port busy\n"));
+    CHECK_EQ(tracker.plainSummary(ProductivityService::Drive),
+             std::string("Shared folder: Another program on this PC is already using that port."));
+
+    CHECK_TRUE(tracker.applyClientLine("PRODUCTIVITY_SERVICE print unavailable connection lost\n"));
+    CHECK_EQ(tracker.plainSummary(ProductivityService::Print),
+             std::string("Printer: Connection was interrupted; retrying automatically."));
 
     // Disabled service stays disabled even if a line arrives for it.
     CHECK_TRUE(tracker.applyClientLine("PRODUCTIVITY_SERVICE mic unavailable port busy"));
@@ -1243,6 +1257,65 @@ void testLayoutCheckAndPng() {
     CHECK_EQ(SunshineStatusController::defaultPinPageUrl(), std::string("https://127.0.0.1:47990/pin"));
 }
 
+void testHostSharingConfig() {
+    // Empty file: adds all three keys.
+    bool changed = false;
+    const std::string fromEmpty = enableHostSharingIfMissing("", &changed);
+    CHECK_TRUE(changed);
+    CHECK_EQ(fromEmpty,
+             std::string("productivity_drive = enabled\nproductivity_print = enabled\nproductivity_mic = enabled\n"));
+    const HostSharingState parsedEmpty = parseHostSharingConfig(fromEmpty);
+    CHECK_TRUE(parsedEmpty.allEnabled());
+    CHECK_TRUE(plainHostSharingSummary(parsedEmpty).find("Allowed (folder, printer, microphone)") != std::string::npos);
+
+    // Existing UTF-8 content, comments, custom lines, multi-line list, and no trailing newline.
+    const std::string existing =
+        "# Caf\xC3\xA9 host settings\n"
+        "# productivity_drive = disabled\n"
+        "sunshine_name = My Office PC\n"
+        "global_prep_cmd = [\n"
+        "  {\"do\": \"productivity_print = disabled\"}\n"
+        "]\n"
+        "min_log_level = info";
+    const std::string updated = enableHostSharingIfMissing(existing, &changed);
+    CHECK_TRUE(changed);
+    CHECK_TRUE(updated.rfind(existing + "\n", 0) == 0);
+    const HostSharingState parsedUpdated = parseHostSharingConfig(updated);
+    CHECK_TRUE(parsedUpdated.allEnabled());
+
+    // Upgrade must NOT override explicit user values (including disabled), and leaves file byte-identical.
+    const std::string withUserOverride =
+        "# Keep comment\r\n"
+        "sunshine_name = Custom\r\n"
+        "productivity_drive = enabled\r\n"
+        "productivity_print = true # inline comment\r\n"
+        "productivity_mic = disabled\r\n";
+    const std::string afterUpgrade = enableHostSharingIfMissing(withUserOverride, &changed);
+    CHECK_TRUE(!changed);
+    CHECK_EQ(afterUpgrade, withUserOverride);
+    const HostSharingState partial = parseHostSharingConfig(afterUpgrade);
+    CHECK_TRUE(!partial.allEnabled());
+    CHECK_TRUE(partial.anyEnabled());
+    CHECK_TRUE(partial.drive.value_or(false));
+    CHECK_TRUE(partial.print.value_or(false));
+    CHECK_TRUE(!partial.mic.value_or(true));
+    CHECK_EQ(plainHostSharingSummary(partial),
+             std::string("Sharing from approved devices: Allowed (folder, printer)"));
+
+    // Partial missing keys: adds only the missing ones, preserving CRLF and existing disabled value.
+    const std::string oneSet = "sunshine_name = Demo\r\nproductivity_mic = false\r\n";
+    const std::string addedMissing = enableHostSharingIfMissing(oneSet, &changed);
+    CHECK_TRUE(changed);
+    CHECK_EQ(addedMissing,
+             std::string("sunshine_name = Demo\r\nproductivity_mic = false\r\n"
+                         "productivity_drive = enabled\r\nproductivity_print = enabled\r\n"));
+
+    // None enabled summary.
+    const HostSharingState none = parseHostSharingConfig("sunshine_name = Quiet\n");
+    CHECK_TRUE(!none.anyEnabled());
+    CHECK_EQ(plainHostSharingSummary(none), std::string("Sharing from approved devices: Off"));
+}
+
 }  // namespace
 
 int main() {
@@ -1258,6 +1331,7 @@ int main() {
         testServiceSessionAndHelpers();
         testShortcutRecordingAndConflicts();
         testLayoutCheckAndPng();
+        testHostSharingConfig();
     } catch (const std::exception& exception) {
         std::cerr << "Unhandled exception: " << exception.what() << "\n";
         return 1;
