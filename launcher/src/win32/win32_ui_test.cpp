@@ -313,6 +313,30 @@ int executeUiTestSuite(const UiTestCallbacks& cb, const std::wstring& outputDir)
     }
     writeUtf8File(joinPath(outputDir, L"ui-test-report.txt"), report.str());
 
+    // The commands the launcher would run: one argument per line, a blank line after each
+    // command. The installer test checks that the installed Moonlight understands them.
+    std::ostringstream commands;
+    int displayMode = 0;
+    for (const core::StreamProfile& profile : core::ProfileManager::defaultProfiles()) {
+        for (const core::HotkeyPreset& preset : core::HotkeyManager::presets()) {
+            core::HotkeyManager hotkeys;
+            hotkeys.loadPreset(preset.id);
+            core::StreamCommandOptions options;
+            options.host = "127.0.0.1";
+            options.displayMode = static_cast<core::DisplayMode>(displayMode++ % 3);
+            options.hotkeys = hotkeys.toCommandLineArgument();
+            options.services.drive = options.services.print = options.services.mic = true;
+            options.services.drivePort = 8090;
+            options.services.printPort = 9100;
+            options.services.micPort = 9200;
+            for (const std::string& argument : core::buildStreamCommandArguments(profile, options)) {
+                commands << argument << "\n";
+            }
+            commands << "\n";
+        }
+    }
+    writeUtf8File(joinPath(outputDir, L"stream-commands.txt"), commands.str());
+
     return failures.empty() ? 0 : 1;
 }
 

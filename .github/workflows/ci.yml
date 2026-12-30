@@ -283,3 +283,31 @@ jobs:
           name: seconddesk-installer-smoke-failure-logs
           path: ${{ runner.temp }}/SecondDesk-install-smoke/**
           if-no-files-found: error
+
+  live-stream:
+    name: Live session on one PC
+    needs: windows-build-and-test
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download complete installer
+        uses: actions/download-artifact@v4
+        with:
+          name: seconddesk-installer
+          path: installer-output
+
+      - name: Pair, stream, share, print, and copy
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem installer-output -Filter "SecondDesk-Setup-*.exe" | Select-Object -First 1
+          & scripts/test-live-stream.ps1 -SetupPath $setup.FullName
+
+      - name: Upload session logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: seconddesk-live-logs
+          path: ${{ runner.temp }}/SecondDesk-live/**

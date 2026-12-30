@@ -181,6 +181,36 @@ function Test-Launcher {
     }
 }
 
+# Every option the launcher passes must be known to the installed Moonlight. An unknown
+# shortcut is added to each command, so Moonlight reads all options and then stops there.
+function Test-LauncherCommands {
+    param([Parameter(Mandatory = $true)][string]$InstallDir, [Parameter(Mandatory = $true)][string]$Role)
+    $file = Join-Path $logDir "ui-test-$Role\stream-commands.txt"
+    Assert-File $file
+    $commands = @((Get-Content -LiteralPath $file -Raw) -replace "`r", '' -split "`n`n" | Where-Object { $_.Trim() })
+    if ($commands.Count -lt 3) { throw 'The launcher wrote no stream commands.' }
+    $moonlight = Join-Path $InstallDir 'client\Moonlight.exe'
+    foreach ($command in $commands) {
+        $arguments = @($command.Trim() -split "`n")
+        $at = [Array]::IndexOf($arguments, '--hotkeys')
+        if ($at -lt 0) { throw 'The launcher does not pass shortcuts.' }
+        $arguments[$at + 1] += ';nosuchaction=F1'
+        $line = ($arguments | ForEach-Object { "`"$_`"" }) -join ' '
+        $errors = Join-Path $logDir 'stream-command.err'
+        $process = Start-Process -FilePath $moonlight -ArgumentList $line -WorkingDirectory (Split-Path $moonlight) `
+            -NoNewWindow -PassThru -RedirectStandardError $errors -RedirectStandardOutput (Join-Path $logDir 'stream-command.out')
+        if (-not $process.WaitForExit(20000)) {
+            $process.Kill()
+            throw "Moonlight accepted an unknown shortcut: $line"
+        }
+        $message = (Get-Content -LiteralPath $errors -Raw)
+        if ($message -notmatch 'Invalid --hotkeys' -or $message -notmatch 'nosuchaction') {
+            throw "Moonlight did not understand the launcher command: $line`n$message"
+        }
+    }
+    Write-Host "Moonlight understands all $($commands.Count) launcher commands for role $Role"
+}
+
 # Runs the installed helper programs the way the launcher starts them, without the
 # streaming connection in between: both ends of each helper meet on loopback.
 function Test-Helpers {
@@ -335,6 +365,9 @@ function Test-Role {
     }
 
     Test-Launcher -InstallDir $installDir -Role $Role
+    if ($Role -ne 'host') {
+        Test-LauncherCommands -InstallDir $installDir -Role $Role
+    }
     if ($Role -eq 'workstation') {
         Test-Helpers -InstallDir $installDir
     }
