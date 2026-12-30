@@ -186,11 +186,16 @@ jobs:
             $result = $LASTEXITCODE
             Get-Content $negativeLog
             if ($result -eq 0) { throw "Installer compilation unexpectedly accepted a missing Moonlight.exe" }
+            if (-not (Select-String -LiteralPath $negativeLog -SimpleMatch 'Missing payload' -Quiet)) {
+              throw "ISCC failed for a different reason than the missing payload"
+            }
             Write-Host "Missing payload correctly failed ISCC with exit code $result"
           }
           finally {
             Move-Item -LiteralPath $missing -Destination $moonlight
           }
+          # The expected ISCC failure must not become this step's result.
+          exit 0
 
       - name: Upload Windows launcher and plugin suite artifact
         uses: actions/upload-artifact@v4
