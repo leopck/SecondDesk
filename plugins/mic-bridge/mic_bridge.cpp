@@ -5,7 +5,7 @@
 #include <chrono>
 #include <cstring>
 #include <iostream>
-#include <limits>
+#include <thread>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -20,6 +20,8 @@ constexpr int INVALID_SOCKET = -1;
 #include <cerrno>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -28,62 +30,15 @@ constexpr int INVALID_SOCKET = -1;
 namespace seconddesk::mic {
 namespace {
 
-constexpr std::array<std::uint8_t, 8> kMagic = {'S', 'D', 'M', 'I', 'C', 'P', 'C', 'M'};
-constexpr std::uint16_t kMuteFlag = 1;
+constexpr std::array<std::uint8_t, 4> kMagic = {'S', 'D', 'M', '1'};
+constexpr std::size_t kHeaderBytes = kMagic.size() + 2;
 
-void put16(std::vector<std::uint8_t>& output, std::uint16_t value) {
-    output.push_back(static_cast<std::uint8_t>(value >> 8U));
-    output.push_back(static_cast<std::uint8_t>(value));
-}
-
-void put32(std::vector<std::uint8_t>& output, std::uint32_t value) {
-    output.push_back(static_cast<std::uint8_t>(value >> 24U));
-    output.push_back(static_cast<std::uint8_t>(value >> 16U));
-    output.push_back(static_cast<std::uint8_t>(value >> 8U));
-    output.push_back(static_cast<std::uint8_t>(value));
-}
-
-void put64(std::vector<std::uint8_t>& output, std::uint64_t value) {
-    for (unsigned i = 0; i < 8; ++i) {
-        output.push_back(static_cast<std::uint8_t>(value >> (56U - 8U * i)));
-    }
-}
-
-std::uint16_t get16(const std::uint8_t* input) {
-    return static_cast<std::uint16_t>((static_cast<std::uint16_t>(input[0]) << 8U) |
-                                      input[1]);
-}
-
-std::uint32_t get32(const std::uint8_t* input) {
-    return (static_cast<std::uint32_t>(input[0]) << 24U) |
-           (static_cast<std::uint32_t>(input[1]) << 16U) |
-           (static_cast<std::uint32_t>(input[2]) << 8U) |
-           input[3];
-}
-
-std::uint64_t get64(const std::uint8_t* input) {
-    std::uint64_t result = 0;
-    for (unsigned i = 0; i < 8; ++i) {
-        result = (result << 8U) | input[i];
-    }
-    return result;
-}
-
-bool receiveAll(SocketHandle socket, std::uint8_t* output, std::size_t size) {
-    while (size != 0) {
+std::string socketError() {
 #ifdef _WIN32
-        const int count = recv(static_cast<SOCKET>(socket),
-            reinterpret_cast<char*>(output), static_cast<int>(size), 0);
+    return "Winsock error " + std::to_string(WSAGetLastError());
 #else
-        const ssize_t count = recv(static_cast<int>(socket), output, size, 0);
+    return std::strerror(errno);
 #endif
-        if (count <= 0) {
-            return false;
-        }
-        output += count;
-        size -= static_cast<std::size_t>(count);
-    }
-    return true;
 }
 
 bool sendAll(SocketHandle socket, const std::uint8_t* data, std::size_t size) {
@@ -103,20 +58,23 @@ bool sendAll(SocketHandle socket, const std::uint8_t* data, std::size_t size) {
     return true;
 }
 
-std::string socketError() {
+// Returns true when the socket has data, a new connection, or has ended.
+bool waitReadable(SocketHandle socket, int milliseconds) {
 #ifdef _WIN32
-    return "Winsock error " + std::to_string(WSAGetLastError());
+    WSAPOLLFD item{static_cast<SOCKET>(socket), POLLRDNORM, 0};
+    return WSAPoll(&item, 1, milliseconds) > 0;
 #else
-    return std::strerror(errno);
+    pollfd item{static_cast<int>(socket), POLLIN, 0};
+    return poll(&item, 1, milliseconds) > 0;
 #endif
 }
 
-SocketHandle addressSocket(const std::string& host, std::uint16_t port, bool tcp,
-                           bool bindMode, std::string& error) {
+SocketHandle openSocket(const std::string& host, std::uint16_t port, bool bindMode,
+                        std::string& error) {
     addrinfo hints{};
     hints.ai_family = AF_INET;
-    hints.ai_socktype = tcp ? SOCK_STREAM : SOCK_DGRAM;
-    hints.ai_protocol = tcp ? IPPROTO_TCP : IPPROTO_UDP;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
     if (bindMode) {
         hints.ai_flags = AI_PASSIVE;
     }
@@ -126,207 +84,206 @@ SocketHandle addressSocket(const std::string& host, std::uint16_t port, bool tcp
         error = "Cannot resolve the microphone endpoint";
         return kInvalidSocket;
     }
-    const SOCKET socketHandle = socket(address->ai_family, address->ai_socktype,
-                                       address->ai_protocol);
-    if (socketHandle == INVALID_SOCKET) {
+    const SOCKET handle = socket(address->ai_family, address->ai_socktype,
+                                 address->ai_protocol);
+    if (handle == INVALID_SOCKET) {
         error = socketError();
         freeaddrinfo(address);
         return kInvalidSocket;
     }
-    const auto nativeAddressLength =
-#ifdef _WIN32
-        static_cast<int>(address->ai_addrlen);
-#else
-        address->ai_addrlen;
+    const int enabled = 1;
+#ifndef _WIN32
+    if (bindMode) {
+        setsockopt(handle, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
+    }
 #endif
-    const int result = bindMode
-        ? bind(socketHandle, address->ai_addr, nativeAddressLength)
-        : connect(socketHandle, address->ai_addr, nativeAddressLength);
+    setsockopt(handle, IPPROTO_TCP, TCP_NODELAY,
+               reinterpret_cast<const char*>(&enabled), sizeof(enabled));
+#ifdef _WIN32
+    const int length = static_cast<int>(address->ai_addrlen);
+#else
+    const socklen_t length = address->ai_addrlen;
+#endif
+    const int result = bindMode ? bind(handle, address->ai_addr, length)
+                                : connect(handle, address->ai_addr, length);
     freeaddrinfo(address);
-    if (result != 0 || (bindMode && tcp && listen(socketHandle, 4) != 0)) {
+    if (result != 0 || (bindMode && listen(handle, 4) != 0)) {
         error = socketError();
-        closeMicSocket(static_cast<SocketHandle>(socketHandle));
+        closeMicSocket(static_cast<SocketHandle>(handle));
         return kInvalidSocket;
     }
-    return static_cast<SocketHandle>(socketHandle);
+    return static_cast<SocketHandle>(handle);
 }
 
-} // namespace
-
-JitterBuffer::JitterBuffer(std::size_t capacityFrames,
-                           std::size_t initialTargetFrames)
-    : capacity_(std::max<std::size_t>(1, capacityFrames)),
-      minimumTarget_(std::max<std::size_t>(1, initialTargetFrames)),
-      target_(std::min<std::size_t>(minimumTarget_, capacity_ / 2 + 1)) {}
-
-bool JitterBuffer::push(const AudioPacket& packet) {
-    if (packet.samples.empty() || packet.samples.size() > kMaximumSamplesPerPacket) {
-        return false;
+// Sleeps in short steps so that stopping stays quick.
+void pause(int milliseconds, const std::atomic<bool>& stop) {
+    for (int waited = 0; waited < milliseconds && !stop; waited += 20) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    if (hasSequence_ && packet.sequence < nextSequence_) {
-        ++stats_.stale;
-        if (target_ < capacity_ / 2 + 1) {
-            ++target_;
-        }
-        return false;
-    }
-    if (packets_.count(packet.sequence) != 0 ||
-        (hasSequence_ && packet.sequence == nextSequence_ && !packets_.empty())) {
-        ++stats_.duplicates;
-        return false;
-    }
-    if (packets_.size() >= capacity_) {
-        auto newest = std::prev(packets_.end());
-        if (packet.sequence >= newest->first) {
-            ++stats_.queueDrops;
-            return false;
-        }
-        packets_.erase(newest);
-        ++stats_.queueDrops;
-    }
-    if (!packets_.empty() && packet.sequence < packets_.rbegin()->first &&
-        target_ < capacity_ / 2 + 1) {
-        ++target_;
-        cleanFrames_ = 0;
-    }
-    lastFrameSamples_ = packet.samples.size();
-    packets_.emplace(packet.sequence, packet);
-    return true;
 }
 
-std::vector<std::int16_t> JitterBuffer::pop() {
-    const auto silence = [&] { return std::vector<std::int16_t>(lastFrameSamples_, 0); };
-    if (muted_) {
-        if (!packets_.empty()) {
-            const auto first = packets_.begin();
-            if (!hasSequence_) {
-                hasSequence_ = true;
-                nextSequence_ = first->first;
-            } else {
-                nextSequence_ = first->first + 1;
+// Returns when the connection ends or stop is set.
+void sendMicrophone(SocketHandle socket, const SourceFactory& openSource,
+                    const std::atomic<bool>& stop) {
+    std::unique_ptr<AudioSource> source;
+    std::vector<std::int16_t> samples;
+    bool reported = false;
+    while (!stop) {
+        if (!source) {
+            source = openSource();
+            if (!source) {
+                if (!reported) {
+                    std::cerr << "No microphone is available\n";
+                    reported = true;
+                }
+                // The other side never sends, so readable means that it ended.
+                if (waitReadable(socket, 1000)) {
+                    return;
+                }
+                continue;
             }
-            lastFrameSamples_ = first->second.samples.size();
-            packets_.erase(first);
-        } else if (hasSequence_) {
-            ++nextSequence_;
+            reported = false;
+            samples.clear();
         }
-        return silence();
-    }
-    if (!hasSequence_ && packets_.size() < target_) {
-        return silence();
-    }
-    if (!hasSequence_ && !packets_.empty()) {
-        nextSequence_ = packets_.begin()->first;
-        hasSequence_ = true;
-    }
-    if (!hasSequence_) {
-        return silence();
-    }
-    const auto found = packets_.find(nextSequence_);
-    if (found == packets_.end()) {
-        ++nextSequence_;
-        ++stats_.concealedFrames;
-        cleanFrames_ = 0;
-        if (target_ < capacity_ / 2 + 1) {
-            ++target_;
+        const std::size_t before = samples.size();
+        if (!source->read(samples)) {
+            // The device was unplugged or changed. Open the new default device.
+            source.reset();
+            pause(200, stop);
+            continue;
         }
-        return silence();
+        if (samples.size() == before) {
+            if (waitReadable(socket, 2)) {
+                return;
+            }
+            continue;
+        }
+        std::size_t sent = 0;
+        while (samples.size() - sent >= kFrameSamples) {
+            const auto frame = encodeFrame(samples.data() + sent, kFrameSamples);
+            if (!sendAll(socket, frame.data(), frame.size())) {
+                return;
+            }
+            sent += kFrameSamples;
+        }
+        samples.erase(samples.begin(), samples.begin() + static_cast<std::ptrdiff_t>(sent));
     }
-
-    std::vector<std::int16_t> output = found->second.muted
-        ? std::vector<std::int16_t>(found->second.samples.size(), 0)
-        : found->second.samples;
-    lastFrameSamples_ = found->second.samples.size();
-    packets_.erase(found);
-    ++nextSequence_;
-    if (++cleanFrames_ >= 250 && target_ > minimumTarget_) {
-        --target_;
-        cleanFrames_ = 0;
-    }
-    return output;
 }
 
-void JitterBuffer::setMuted(bool muted) { muted_ = muted; }
-bool JitterBuffer::muted() const { return muted_; }
-std::size_t JitterBuffer::size() const { return packets_.size(); }
-std::size_t JitterBuffer::targetFrames() const { return target_; }
-JitterStats JitterBuffer::stats() const { return stats_; }
-
-void JitterBuffer::reset() {
-    packets_.clear();
-    nextSequence_ = 0;
-    hasSequence_ = false;
-    target_ = minimumTarget_;
-    cleanFrames_ = 0;
+// Returns when the connection ends, the device fails, or stop is set.
+void playSender(SocketHandle socket, AudioSink& sink, const std::atomic<bool>& stop) {
+    FrameParser parser;
+    PlayoutBuffer playout;
+    std::array<std::uint8_t, 16 * 1024> bytes{};
+    std::vector<std::int16_t> samples;
+    while (!stop) {
+        if (waitReadable(socket, 2)) {
+#ifdef _WIN32
+            const int count = recv(static_cast<SOCKET>(socket),
+                reinterpret_cast<char*>(bytes.data()), static_cast<int>(bytes.size()), 0);
+#else
+            const ssize_t count = recv(static_cast<int>(socket), bytes.data(), bytes.size(), 0);
+#endif
+            if (count <= 0) {
+                return;
+            }
+            samples.clear();
+            if (!parser.receive(bytes.data(), static_cast<std::size_t>(count), samples)) {
+                std::cerr << "The microphone connection sent invalid data\n";
+                return;
+            }
+            playout.push(samples);
+        }
+        std::size_t wanted = 0;
+        if (!sink.wanted(wanted)) {
+            return;
+        }
+        if (wanted != 0) {
+            samples.resize(wanted);
+            playout.pop(samples.data(), wanted);
+            if (!sink.write(samples.data(), wanted)) {
+                return;
+            }
+        }
+    }
 }
 
-std::vector<std::uint8_t> encodeMicDatagram(const AudioPacket& packet) {
+}  // namespace
+
+std::vector<std::uint8_t> encodeFrame(const std::int16_t* samples, std::size_t count) {
     std::vector<std::uint8_t> output;
-    output.reserve(kMicHeaderBytes + packet.samples.size() * 2);
+    if (count == 0 || count > kMaximumFrameSamples) {
+        return output;
+    }
+    output.reserve(kHeaderBytes + count * 2);
     output.insert(output.end(), kMagic.begin(), kMagic.end());
-    put64(output, packet.sequence);
-    put16(output, packet.muted ? kMuteFlag : 0);
-    put16(output, static_cast<std::uint16_t>(packet.samples.size()));
-    for (const std::int16_t sample : packet.samples) {
-        const std::uint16_t bits = static_cast<std::uint16_t>(sample);
-        output.push_back(static_cast<std::uint8_t>(bits));
+    output.push_back(static_cast<std::uint8_t>(count & 0xffU));
+    output.push_back(static_cast<std::uint8_t>(count >> 8U));
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto bits = static_cast<std::uint16_t>(samples[i]);
+        output.push_back(static_cast<std::uint8_t>(bits & 0xffU));
         output.push_back(static_cast<std::uint8_t>(bits >> 8U));
     }
     return output;
 }
 
-bool decodeMicDatagram(const std::uint8_t* data, std::size_t size,
-                       AudioPacket& packet) {
-    if (data == nullptr || size < kMicHeaderBytes ||
-        !std::equal(kMagic.begin(), kMagic.end(), data)) {
-        return false;
+bool FrameParser::receive(const std::uint8_t* data, std::size_t size,
+                          std::vector<std::int16_t>& samples) {
+    pending_.insert(pending_.end(), data, data + size);
+    std::size_t used = 0;
+    while (pending_.size() - used >= kHeaderBytes) {
+        const std::uint8_t* frame = pending_.data() + used;
+        const std::size_t count = static_cast<std::size_t>(frame[4]) |
+                                  (static_cast<std::size_t>(frame[5]) << 8U);
+        if (!std::equal(kMagic.begin(), kMagic.end(), frame) || count == 0 ||
+            count > kMaximumFrameSamples) {
+            return false;
+        }
+        if (pending_.size() - used < kHeaderBytes + count * 2) {
+            break;
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::uint8_t* sample = frame + kHeaderBytes + i * 2;
+            samples.push_back(static_cast<std::int16_t>(static_cast<std::uint16_t>(
+                sample[0] | (sample[1] << 8U))));
+        }
+        used += kHeaderBytes + count * 2;
     }
-    const std::uint16_t count = get16(data + 18);
-    if (count == 0 || count > kMaximumSamplesPerPacket ||
-        size != kMicHeaderBytes + static_cast<std::size_t>(count) * 2 ||
-        get16(data + 16) > kMuteFlag) {
-        return false;
-    }
-    AudioPacket decoded;
-    decoded.sequence = get64(data + 8);
-    decoded.muted = (get16(data + 16) & kMuteFlag) != 0;
-    decoded.samples.reserve(count);
-    for (std::uint16_t i = 0; i < count; ++i) {
-        const std::size_t offset = kMicHeaderBytes + static_cast<std::size_t>(i) * 2;
-        const std::uint16_t bits = static_cast<std::uint16_t>(data[offset]) |
-            (static_cast<std::uint16_t>(data[offset + 1]) << 8U);
-        decoded.samples.push_back(static_cast<std::int16_t>(bits));
-    }
-    packet = std::move(decoded);
+    pending_.erase(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(used));
     return true;
 }
 
-bool encodeMicTcpFrame(const AudioPacket& packet,
-                       std::vector<std::uint8_t>& output) {
-    if (packet.samples.empty() || packet.samples.size() > kMaximumSamplesPerPacket) {
-        return false;
+PlayoutBuffer::PlayoutBuffer(std::size_t targetSamples, std::size_t maximumSamples)
+    : target_(targetSamples), maximum_((std::max)(targetSamples, maximumSamples)) {}
+
+void PlayoutBuffer::push(const std::vector<std::int16_t>& samples) {
+    samples_.insert(samples_.end(), samples.begin(), samples.end());
+    if (samples_.size() > maximum_) {
+        samples_.erase(samples_.begin(),
+                       samples_.end() - static_cast<std::ptrdiff_t>(target_));
     }
-    output.clear();
-    put32(output, static_cast<std::uint32_t>(kMicHeaderBytes + packet.samples.size() * 2));
-    const auto datagram = encodeMicDatagram(packet);
-    output.insert(output.end(), datagram.begin(), datagram.end());
-    return true;
 }
 
-SocketHandle connectMicSender(const std::string& host, std::uint16_t port,
-                              bool tcp, std::string& error) {
-    return addressSocket(host, port, tcp, false, error);
+void PlayoutBuffer::pop(std::int16_t* output, std::size_t count) {
+    if (!playing_ && samples_.size() >= target_) {
+        playing_ = true;
+    }
+    const std::size_t available = playing_ ? (std::min)(count, samples_.size()) : 0;
+    const auto end = samples_.begin() + static_cast<std::ptrdiff_t>(available);
+    std::copy(samples_.begin(), end, output);
+    samples_.erase(samples_.begin(), end);
+    std::fill(output + available, output + count, std::int16_t{0});
+    if (available < count) {
+        playing_ = false;
+    }
 }
 
-SocketHandle bindMicReceiver(const std::string& address, std::uint16_t port,
-                             bool tcp, std::string& error) {
-    return addressSocket(address, port, tcp, true, error);
+SocketHandle connectMic(const std::string& host, std::uint16_t port, std::string& error) {
+    return openSocket(host, port, false, error);
 }
 
-SocketHandle acceptMicReceiver(SocketHandle listener) {
-    const SOCKET socketHandle = accept(static_cast<SOCKET>(listener), nullptr, nullptr);
-    return socketHandle == INVALID_SOCKET ? kInvalidSocket
-                                         : static_cast<SocketHandle>(socketHandle);
+SocketHandle listenMic(const std::string& address, std::uint16_t port, std::string& error) {
+    return openSocket(address, port, true, error);
 }
 
 std::uint16_t micSocketPort(SocketHandle socket) {
@@ -343,58 +300,6 @@ std::uint16_t micSocketPort(SocketHandle socket) {
     return ntohs(address.sin_port);
 }
 
-bool sendMicFrame(SocketHandle socket, const AudioPacket& packet, bool tcp,
-                  std::string& error) {
-    std::vector<std::uint8_t> bytes;
-    if (tcp) {
-        if (!encodeMicTcpFrame(packet, bytes)) {
-            error = "The audio packet has an invalid sample count";
-            return false;
-        }
-    } else {
-        if (packet.samples.empty() || packet.samples.size() > kMaximumSamplesPerPacket) {
-            error = "The audio packet has an invalid sample count";
-            return false;
-        }
-        bytes = encodeMicDatagram(packet);
-    }
-    if (!sendAll(socket, bytes.data(), bytes.size())) {
-        error = socketError();
-        return false;
-    }
-    return true;
-}
-
-bool receiveMicFrame(SocketHandle socket, bool tcp, AudioPacket& packet) {
-    std::array<std::uint8_t, kMicHeaderBytes + kMaximumSamplesPerPacket * 2 + 4> buffer{};
-    std::size_t size = 0;
-    if (tcp) {
-        std::array<std::uint8_t, 4> prefix{};
-        if (!receiveAll(socket, prefix.data(), prefix.size())) {
-            return false;
-        }
-        size = get32(prefix.data());
-        if (size < kMicHeaderBytes + 2 || size > buffer.size() - 4) {
-            return false;
-        }
-        if (!receiveAll(socket, buffer.data(), size)) {
-            return false;
-        }
-    } else {
-#ifdef _WIN32
-        const int count = recv(static_cast<SOCKET>(socket),
-            reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0);
-#else
-        const ssize_t count = recv(static_cast<int>(socket), buffer.data(), buffer.size(), 0);
-#endif
-        if (count <= 0) {
-            return false;
-        }
-        size = static_cast<std::size_t>(count);
-    }
-    return decodeMicDatagram(buffer.data(), size, packet);
-}
-
 void closeMicSocket(SocketHandle socket) {
     if (socket == kInvalidSocket) {
         return;
@@ -406,259 +311,198 @@ void closeMicSocket(SocketHandle socket) {
 #endif
 }
 
+int runSender(const std::string& host, std::uint16_t port, bool wait,
+              const SourceFactory& openSource, const std::atomic<bool>& stop) {
+    while (!stop) {
+        std::string error;
+        const SocketHandle socket = connectMic(host, port, error);
+        if (socket != kInvalidSocket) {
+            sendMicrophone(socket, openSource, stop);
+            closeMicSocket(socket);
+        }
+        else if (!wait) {
+            std::cerr << error << '\n';
+            return 1;
+        }
+        if (!wait) {
+            return 0;
+        }
+        pause(250, stop);
+    }
+    return 0;
+}
+
+int runReceiver(SocketHandle listener, const SinkFactory& openSink,
+                const std::atomic<bool>& stop) {
+    while (!stop) {
+        if (!waitReadable(listener, 100)) {
+            continue;
+        }
+        const SOCKET sender = accept(static_cast<SOCKET>(listener), nullptr, nullptr);
+        if (sender == INVALID_SOCKET) {
+            pause(100, stop);
+            continue;
+        }
+        const auto sink = openSink();
+        if (sink) {
+            playSender(static_cast<SocketHandle>(sender), *sink, stop);
+        }
+        else {
+            std::cerr << "No playback device is available\n";
+        }
+        // Closing makes the sender connect again, for example after a device change.
+        closeMicSocket(static_cast<SocketHandle>(sender));
+    }
+    return 0;
+}
+
 #ifdef _WIN32
 namespace {
 
 template<typename T>
-void releaseCom(T*& value) {
-    if (value != nullptr) {
-        value->Release();
-        value = nullptr;
+class ComPointer {
+public:
+    ComPointer() = default;
+    ComPointer(const ComPointer&) = delete;
+    ComPointer& operator=(const ComPointer&) = delete;
+    ~ComPointer() {
+        if (value_ != nullptr) {
+            value_->Release();
+        }
     }
-}
+    T* operator->() const { return value_; }
+    T* get() const { return value_; }
+    void** output() { return reinterpret_cast<void**>(&value_); }
 
-void setReceiveTimeout(SocketHandle socket, DWORD milliseconds) {
-    setsockopt(static_cast<SOCKET>(socket), SOL_SOCKET, SO_RCVTIMEO,
-               reinterpret_cast<const char*>(&milliseconds), sizeof(milliseconds));
-}
+private:
+    T* value_ = nullptr;
+};
 
-bool makeDeviceClient(EDataFlow flow, IAudioClient** client) {
-    IMMDeviceEnumerator* enumerator = nullptr;
-    IMMDevice* device = nullptr;
-    HRESULT result = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-        __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&enumerator));
-    if (SUCCEEDED(result)) {
-        result = enumerator->GetDefaultAudioEndpoint(flow, eConsole, &device);
+bool startClient(EDataFlow flow, ComPointer<IAudioClient>& client, REFIID service,
+                 void** serviceOutput) {
+    ComPointer<IMMDeviceEnumerator> enumerator;
+    ComPointer<IMMDevice> device;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                __uuidof(IMMDeviceEnumerator), enumerator.output())) ||
+        FAILED(enumerator->GetDefaultAudioEndpoint(
+            flow, eConsole, reinterpret_cast<IMMDevice**>(device.output()))) ||
+        FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                client.output()))) {
+        return false;
     }
-    if (SUCCEEDED(result)) {
-        result = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                                  reinterpret_cast<void**>(client));
-    }
-    releaseCom(device);
-    releaseCom(enumerator);
-    return SUCCEEDED(result);
-}
-
-WAVEFORMATEX pcmFormat() {
     WAVEFORMATEX format{};
     format.wFormatTag = WAVE_FORMAT_PCM;
     format.nChannels = 1;
     format.nSamplesPerSec = kSampleRate;
     format.wBitsPerSample = 16;
-    format.nBlockAlign = format.nChannels * format.wBitsPerSample / 8;
-    format.nAvgBytesPerSec = format.nSamplesPerSec * format.nBlockAlign;
-    format.cbSize = 0;
-    return format;
+    format.nBlockAlign = 2;
+    format.nAvgBytesPerSec = kSampleRate * 2;
+    constexpr REFERENCE_TIME kDeviceBuffer = 1000000;  // 100 ms, in 100 ns units
+    const HRESULT result = client->Initialize(
+        AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+        kDeviceBuffer, 0, &format, nullptr);
+    return SUCCEEDED(result) && SUCCEEDED(client->GetService(service, serviceOutput)) &&
+           SUCCEEDED(client->Start());
 }
 
-} // namespace
+class WasapiMicrophone final : public AudioSource {
+public:
+    bool open() {
+        return startClient(eCapture, client_, __uuidof(IAudioCaptureClient),
+                           capture_.output());
+    }
 
-int runWasapiClient(const std::string& host, std::uint16_t port, bool tcp,
-                    bool muted, const std::atomic<bool>& stop,
-                    bool waitConnect) {
-    WSADATA wsaData{};
-    if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
-        std::cerr << "WSAStartup failed\n";
-        return 1;
-    }
-    HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (FAILED(result)) {
-        WSACleanup();
-        return 1;
-    }
-    std::string error;
-    SocketHandle socket = kInvalidSocket;
-    for (;;) {
-        socket = connectMicSender(host, port, tcp, error);
-        if (socket != kInvalidSocket || !waitConnect || !tcp || stop) {
-            break;
-        }
-        Sleep(250);
-    }
-    if (socket == kInvalidSocket) {
-        if (!stop) {
-            std::cerr << error << '\n';
-        }
-        CoUninitialize();
-        WSACleanup();
-        return stop ? 0 : 1;
-    }
-    IAudioClient* audio = nullptr;
-    IAudioCaptureClient* capture = nullptr;
-    if (!makeDeviceClient(eCapture, &audio)) {
-        std::cerr << "No default capture endpoint is available\n";
-    }
-    WAVEFORMATEX format = pcmFormat();
-    if (audio != nullptr) {
-        result = audio->Initialize(AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-            200000, 0, &format, nullptr);
-    }
-    if (audio != nullptr && SUCCEEDED(result)) {
-        result = audio->GetService(__uuidof(IAudioCaptureClient),
-                                   reinterpret_cast<void**>(&capture));
-    }
-    if (capture == nullptr || FAILED(result) || FAILED(audio->Start())) {
-        std::cerr << "Cannot start 48 kHz, 16-bit PCM capture\n";
-        releaseCom(capture);
-        releaseCom(audio);
-        closeMicSocket(socket);
-        CoUninitialize();
-        WSACleanup();
-        return 1;
-    }
-    std::uint64_t sequence = 0;
-    std::vector<std::int16_t> remaining;
-    bool disconnected = false;
-    while (!stop && !disconnected) {
-        UINT32 frames = 0;
-        capture->GetNextPacketSize(&frames);
-        if (frames == 0) {
-            Sleep(2);
-            continue;
-        }
-        BYTE* data = nullptr;
-        DWORD flags = 0;
-        UINT64 position = 0;
-        if (FAILED(capture->GetBuffer(&data, &frames, &flags, &position, nullptr))) {
-            continue;
-        }
-        remaining.insert(remaining.end(), reinterpret_cast<const std::int16_t*>(data),
-                         reinterpret_cast<const std::int16_t*>(data) + frames);
-        if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0) {
-            std::fill(remaining.end() - static_cast<std::ptrdiff_t>(frames),
-                      remaining.end(), std::int16_t{0});
-        }
-        capture->ReleaseBuffer(frames);
-        while (remaining.size() >= 480) {
-            AudioPacket packet;
-            packet.sequence = sequence++;
-            packet.muted = muted;
-            packet.samples.assign(remaining.begin(), remaining.begin() + 480);
-            remaining.erase(remaining.begin(), remaining.begin() + 480);
-            if (!sendMicFrame(socket, packet, tcp, error)) {
-                std::cerr << error << '\n';
-                disconnected = true;
-                break;
+    bool read(std::vector<std::int16_t>& samples) override {
+        for (;;) {
+            UINT32 frames = 0;
+            if (FAILED(capture_->GetNextPacketSize(&frames))) {
+                return false;
+            }
+            if (frames == 0) {
+                return true;
+            }
+            BYTE* data = nullptr;
+            DWORD flags = 0;
+            if (FAILED(capture_->GetBuffer(&data, &frames, &flags, nullptr, nullptr))) {
+                return false;
+            }
+            if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0) {
+                samples.insert(samples.end(), frames, std::int16_t{0});
+            }
+            else {
+                const auto* pcm = reinterpret_cast<const std::int16_t*>(data);
+                samples.insert(samples.end(), pcm, pcm + frames);
+            }
+            if (FAILED(capture_->ReleaseBuffer(frames))) {
+                return false;
             }
         }
     }
-    audio->Stop();
-    releaseCom(capture);
-    releaseCom(audio);
-    closeMicSocket(socket);
-    CoUninitialize();
-    WSACleanup();
-    return 0;
+
+private:
+    ComPointer<IAudioClient> client_;
+    ComPointer<IAudioCaptureClient> capture_;
+};
+
+class WasapiSpeaker final : public AudioSink {
+public:
+    bool open() {
+        return startClient(eRender, client_, __uuidof(IAudioRenderClient),
+                           render_.output()) &&
+               SUCCEEDED(client_->GetBufferSize(&capacity_));
+    }
+
+    bool wanted(std::size_t& count) override {
+        UINT32 queued = 0;
+        if (FAILED(client_->GetCurrentPadding(&queued))) {
+            return false;
+        }
+        // Keep 20 ms in the device: enough for a late wake-up, little added delay.
+        const UINT32 target = (std::min)(capacity_, static_cast<UINT32>(2 * kFrameSamples));
+        count = queued < target ? target - queued : 0;
+        return true;
+    }
+
+    bool write(const std::int16_t* samples, std::size_t count) override {
+        BYTE* data = nullptr;
+        const auto frames = static_cast<UINT32>(count);
+        if (FAILED(render_->GetBuffer(frames, &data))) {
+            return false;
+        }
+        std::memcpy(data, samples, count * sizeof(std::int16_t));
+        return SUCCEEDED(render_->ReleaseBuffer(frames, 0));
+    }
+
+private:
+    ComPointer<IAudioClient> client_;
+    ComPointer<IAudioRenderClient> render_;
+    UINT32 capacity_ = 0;
+};
+
+}  // namespace
+
+std::unique_ptr<AudioSource> openDefaultMicrophone() {
+    auto microphone = std::make_unique<WasapiMicrophone>();
+    if (!microphone->open()) {
+        return nullptr;
+    }
+    return microphone;
 }
 
-int runWasapiHost(const std::string& address, std::uint16_t port, bool tcp,
-                  const std::atomic<bool>& stop) {
-    // Point the default render endpoint at a virtual-cable input to expose a
-    // virtual microphone. WASAPI itself cannot create a microphone endpoint.
-    WSADATA wsaData{};
-    if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
-        return 1;
+std::unique_ptr<AudioSink> openDefaultSpeaker() {
+    auto speaker = std::make_unique<WasapiSpeaker>();
+    if (!speaker->open()) {
+        return nullptr;
     }
-    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
-        WSACleanup();
-        return 1;
-    }
-    std::string error;
-    SocketHandle socket = bindMicReceiver(address, port, tcp, error);
-    if (socket == kInvalidSocket) {
-        std::cerr << error << '\n';
-        CoUninitialize();
-        WSACleanup();
-        return 1;
-    }
-    if (tcp) {
-        const SocketHandle firstClient = acceptMicReceiver(socket);
-        closeMicSocket(socket);
-        socket = firstClient;
-        if (socket == kInvalidSocket) {
-            CoUninitialize();
-            WSACleanup();
-            return 1;
-        }
-    }
-    setReceiveTimeout(socket, 5);
-    IAudioClient* audio = nullptr;
-    IAudioRenderClient* render = nullptr;
-    makeDeviceClient(eRender, &audio);
-    WAVEFORMATEX format = pcmFormat();
-    HRESULT result = audio == nullptr ? E_FAIL : audio->Initialize(
-        AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-        200000, 0, &format, nullptr);
-    if (audio != nullptr && SUCCEEDED(result)) {
-        result = audio->GetService(__uuidof(IAudioRenderClient),
-                                   reinterpret_cast<void**>(&render));
-        if (SUCCEEDED(result)) {
-            result = audio->Start();
-        }
-    }
-    if (render == nullptr || FAILED(result)) {
-        std::cerr << "Cannot start 48 kHz, 16-bit PCM rendering\n";
-        releaseCom(render);
-        releaseCom(audio);
-        closeMicSocket(socket);
-        CoUninitialize();
-        WSACleanup();
-        return 1;
-    }
-    JitterBuffer jitter(12, 2);
-    while (!stop) {
-        AudioPacket packet;
-        if (receiveMicFrame(socket, tcp, packet)) {
-            jitter.push(packet);
-        }
-        UINT32 padding = 0;
-        if (FAILED(audio->GetCurrentPadding(&padding))) {
-            continue;
-        }
-        const UINT32 capacity = 480;
-        if (padding >= capacity) {
-            Sleep(2);
-            continue;
-        }
-        const UINT32 frames = capacity - padding;
-        BYTE* data = nullptr;
-        if (FAILED(render->GetBuffer(frames, &data))) {
-            continue;
-        }
-        std::vector<std::int16_t> samples;
-        samples.reserve(frames);
-        while (samples.size() < frames) {
-            auto chunk = jitter.pop();
-            samples.insert(samples.end(), chunk.begin(), chunk.end());
-        }
-        std::memcpy(data, samples.data(), static_cast<std::size_t>(frames) * 2);
-        render->ReleaseBuffer(frames, 0);
-    }
-    audio->Stop();
-    releaseCom(render);
-    releaseCom(audio);
-    closeMicSocket(socket);
-    CoUninitialize();
-    WSACleanup();
-    return 0;
+    return speaker;
 }
 
 #else
 
-int runWasapiClient(const std::string&, std::uint16_t, bool, bool,
-                    const std::atomic<bool>&, bool) {
-    std::cerr << "WASAPI capture requires Windows\n";
-    return 1;
-}
-
-int runWasapiHost(const std::string&, std::uint16_t, bool,
-                  const std::atomic<bool>&) {
-    std::cerr << "WASAPI rendering requires Windows\n";
-    return 1;
-}
+std::unique_ptr<AudioSource> openDefaultMicrophone() { return nullptr; }
+std::unique_ptr<AudioSink> openDefaultSpeaker() { return nullptr; }
 
 #endif
 
-} // namespace seconddesk::mic
+}  // namespace seconddesk::mic

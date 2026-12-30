@@ -211,7 +211,7 @@ passes fresh random tokens on stdin so secrets never appear on command lines.
 |---|---|
 | `SecondDeskWebDav.exe` | `--root DIR --port 8090 (--token TOKEN \| --token-stdin \| --user USER (--password PASS \| --password-stdin))` |
 | `SecondDeskPrintRelay.exe` | Host: `--host --spool-dir DIR --connect HOST:PORT (--token TOKEN \| --token-stdin)`; Client: `--client --bind ADDR:PORT (--token TOKEN \| --token-stdin) [--print \| --output-dir DIR]` |
-| `SecondDeskMicBridge.exe` | Client: `--client --connect HOST:PORT [--transport udp\|tcp] [--mute] [--wait]`; Host: `--host --bind ADDR:PORT [--transport udp\|tcp]` |
+| `SecondDeskMicBridge.exe` | Client: `--client --connect HOST:PORT [--wait]`; Host: `--host --bind ADDR:PORT` |
 | `SecondDeskDriverManager.exe` | `--mere-aggregate --role workstation\|client\|host [--select ID] [--install-file PATH --sha256 HEX]` |
 | `SecondDeskCurtain.exe` | `--parent-pid PID` |
 

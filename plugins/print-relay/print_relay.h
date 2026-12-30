@@ -74,11 +74,12 @@ public:
 
 private:
     void acceptLoop();
+    ReceiveStatus receiveJob(SocketHandle socket, std::string& error);
     void setResult(ReceiveStatus status, const std::string& error = {});
 
     PrintReceiverConfig config_;
     std::atomic<bool> stopping_{false};
-    SocketHandle listener_ = kInvalidSocket;
+    std::atomic<SocketHandle> listener_{kInvalidSocket};
     std::uint16_t boundPort_ = 0;
     std::thread thread_;
     mutable std::mutex mutex_;
@@ -89,6 +90,8 @@ private:
     std::uint64_t fileCounter_ = 0;
 };
 
+// Sends each finished PDF in the folder until stop is set, and deletes it only after
+// the other PC confirmed it.
 int runSpoolWatcher(const std::filesystem::path& spoolDirectory,
                     const std::string& host, std::uint16_t port,
                     const std::string& token, const std::atomic<bool>& stop);

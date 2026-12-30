@@ -1094,7 +1094,7 @@ void testServiceSessionAndHelpers() {
 
     const auto micArgs = buildMicClientHelperArgs(9200);
     CHECK_TRUE(hasFlag(micArgs, "--wait"));
-    CHECK_EQ(flagValue(micArgs, "--transport"), std::string("tcp"));
+    CHECK_EQ(flagValue(micArgs, "--connect"), std::string("127.0.0.1:9200"));
 
     const auto hostPrintArgs = buildPrintHostHelperArgs("C:\\HostSpool", 9100);
     CHECK_TRUE(hasFlag(hostPrintArgs, "--host"));

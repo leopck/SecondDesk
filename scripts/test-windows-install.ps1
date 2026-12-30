@@ -181,6 +181,83 @@ function Test-Launcher {
     }
 }
 
+# Runs the installed helper programs the way the launcher starts them, without the
+# streaming connection in between: both ends of each helper meet on loopback.
+function Test-Helpers {
+    param([Parameter(Mandatory = $true)][string]$InstallDir)
+    $work = Join-Path $logDir 'helpers'
+    $spool = Join-Path $work 'spool'
+    $printed = Join-Path $work 'printed'
+    $root = Join-Path $work 'root'
+    New-Item -ItemType Directory -Force -Path $spool, $printed, $root | Out-Null
+    $secret = Join-Path $work 'secret.txt'
+    [IO.File]::WriteAllText($secret, "helper-secret`n")
+    $running = @()
+    $start = {
+        param([string]$Name, [string]$Tool, [string]$Arguments)
+        Start-Process -FilePath (Join-Path $InstallDir "tools\$Tool") -ArgumentList $Arguments `
+            -RedirectStandardInput $secret -RedirectStandardOutput (Join-Path $work "$Name.out") `
+            -RedirectStandardError (Join-Path $work "$Name.err") -WindowStyle Hidden -PassThru
+    }
+    try {
+        $running += & $start 'print-client' 'SecondDeskPrintRelay.exe' "--client --bind 127.0.0.1:19100 --token-stdin --output-dir `"$printed`""
+        $running += & $start 'print-host' 'SecondDeskPrintRelay.exe' "--host --spool-dir `"$spool`" --connect 127.0.0.1:19100 --token-stdin"
+        $running += & $start 'webdav' 'SecondDeskWebDav.exe' "--root `"$root`" --user seconddesk --password-stdin --port 18090"
+        # Build machines have no microphone. The helpers must keep waiting for one.
+        $running += & $start 'mic-host' 'SecondDeskMicBridge.exe' '--host --bind 127.0.0.1:19200'
+        $running += & $start 'mic-client' 'SecondDeskMicBridge.exe' '--client --connect 127.0.0.1:19200 --wait'
+        Start-Sleep -Seconds 3
+
+        # A name outside the system code page must work too.
+        $job = Join-Path $spool ("R{0}port {1}.pdf" -f [char]0x00E9, [char]0x6587)
+        $bytes = New-Object byte[] 3000017
+        (New-Object Random 7).NextBytes($bytes)
+        [Text.Encoding]::ASCII.GetBytes("%PDF-1.4`n").CopyTo($bytes, 0)
+        [IO.File]::WriteAllBytes($job, $bytes)
+        $expected = (Get-FileHash -LiteralPath $job -Algorithm SHA256).Hash
+        for ($attempt = 0; $attempt -lt 100 -and (Test-Path -LiteralPath $job); ++$attempt) {
+            Start-Sleep -Milliseconds 200
+        }
+        $received = @(Get-ChildItem -LiteralPath $printed -Filter '*.pdf')
+        if ((Test-Path -LiteralPath $job) -or $received.Count -ne 1 -or
+            (Get-FileHash -LiteralPath $received[0].FullName -Algorithm SHA256).Hash -ne $expected) {
+            throw 'The print job did not arrive unchanged.'
+        }
+
+        $source = $received[0].FullName
+        $url = 'http://127.0.0.1:18090/share'
+        $download = Join-Path $work 'download.bin'
+        & curl.exe --silent --show-error --fail --user seconddesk:helper-secret --upload-file $source "$url/upload.bin"
+        if ($LASTEXITCODE -ne 0) { throw 'Uploading to the shared folder failed.' }
+        & curl.exe --silent --show-error --fail --user seconddesk:helper-secret --output $download "$url/upload.bin"
+        if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Downloading from the shared folder failed.'
+        }
+        $refused = & curl.exe --silent --output NUL --write-out '%{http_code}' "$url/upload.bin"
+        if ($refused -ne '401') { throw "The shared folder answered $refused without a password." }
+
+        foreach ($process in $running) {
+            $process.Refresh()
+            if ($process.HasExited) {
+                throw "$($process.StartInfo.FileName) helper $($process.Id) stopped by itself."
+            }
+        }
+        Write-Host 'The installed print, shared folder, and microphone helpers work.'
+    }
+    finally {
+        foreach ($process in $running) {
+            if ($process -and -not $process.HasExited) {
+                Stop-Process -Id $process.Id -Force
+                $process.WaitForExit()
+            }
+        }
+        Get-ChildItem -LiteralPath $work -Filter '*.err' | ForEach-Object {
+            Write-Host "--- $($_.Name)"; Get-Content -LiteralPath $_.FullName | Write-Host
+        }
+        Remove-Item -LiteralPath $spool, $printed, $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Test-Role {
     param([Parameter(Mandatory = $true)][ValidateSet('workstation', 'client', 'host')][string]$Role)
     Write-Host "Testing silent install for role $Role"
@@ -258,6 +335,9 @@ function Test-Role {
     }
 
     Test-Launcher -InstallDir $installDir -Role $Role
+    if ($Role -eq 'workstation') {
+        Test-Helpers -InstallDir $installDir
+    }
 
     $uninstaller = Join-Path $installDir 'unins000.exe'
     Assert-File $uninstaller

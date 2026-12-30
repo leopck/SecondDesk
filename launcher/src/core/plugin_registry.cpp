@@ -135,11 +135,9 @@ PluginRegistry::PluginRegistry() {
             "SecondDeskMicBridge.exe",
             PluginPhase::Phase2,
             RoleScope::Both,
-            "Low-latency 48 kHz 16-bit PCM microphone transport with a bounded "
-            "adaptive jitter buffer and mute control.",
-            "Client: SecondDeskMicBridge.exe --client --connect <host>:9200 [--transport udp|tcp] "
-            "[--mute] ; Host: SecondDeskMicBridge.exe --host --bind 127.0.0.1:9200 "
-            "[--transport udp|tcp]",
+            "Plays this PC's microphone on the other PC with a short, bounded delay.",
+            "Client: SecondDeskMicBridge.exe --client --connect 127.0.0.1:9200 [--wait] ; "
+            "Host: SecondDeskMicBridge.exe --host --bind 127.0.0.1:9200",
             "Not available yet. Microphone redirection needs the bulk connection; this helper alone is not a tunnel.",
             false,
         },

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -22,6 +23,7 @@ constexpr int INVALID_SOCKET = -1;
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
 #endif
@@ -31,6 +33,8 @@ namespace {
 
 constexpr std::array<std::uint8_t, 8> kMagic = {'S', 'D', 'P', 'D', 'F', '0', '1', 0};
 constexpr std::size_t kMaximumTokenBytes = 4096;
+constexpr int kAnswerTimeoutSeconds = 60;
+constexpr std::chrono::seconds kRetryDelay{5};
 
 std::string socketError() {
 #ifdef _WIN32
@@ -56,6 +60,17 @@ bool receiveAll(SocketHandle socket, std::uint8_t* data, std::size_t size) {
         size -= static_cast<std::size_t>(count);
     }
     return true;
+}
+
+void setReceiveTimeout(SocketHandle socket, int seconds) {
+#ifdef _WIN32
+    const DWORD timeout = static_cast<DWORD>(seconds) * 1000;
+    setsockopt(static_cast<SOCKET>(socket), SOL_SOCKET, SO_RCVTIMEO,
+               reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+#else
+    const timeval timeout{seconds, 0};
+    setsockopt(static_cast<int>(socket), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+#endif
 }
 
 void put32(std::vector<std::uint8_t>& output, std::uint32_t value) {
@@ -213,17 +228,30 @@ bool sendPdfFile(const std::string& host, std::uint16_t port,
         return false;
     }
 #endif
+    bool received = false;
     const SocketHandle socket = connectRelay(host, port, error);
-    if (socket != kInvalidSocket) {
-        sendPdf(socket, token, pdf, error);
-        closeRelaySocket(socket);
-    } else {
+    if (socket == kInvalidSocket) {
         error = "Cannot connect to the print receiver: " + error;
+    } else {
+        if (sendPdf(socket, token, pdf, error)) {
+            // Only the receiver knows whether the job was accepted.
+            setReceiveTimeout(socket, kAnswerTimeoutSeconds);
+            std::uint8_t answer = 0;
+            if (!receiveAll(socket, &answer, 1)) {
+                error = "The other PC did not confirm the print job";
+            } else if (answer != static_cast<std::uint8_t>(ReceiveStatus::Received)) {
+                error = std::string("The other PC refused the print job: ") +
+                        receiveStatusName(static_cast<ReceiveStatus>(answer));
+            } else {
+                received = true;
+            }
+        }
+        closeRelaySocket(socket);
     }
 #ifdef _WIN32
     WSACleanup();
 #endif
-    return socket != kInvalidSocket && error.empty();
+    return received;
 }
 
 const char* receiveStatusName(ReceiveStatus status) {
@@ -326,14 +354,14 @@ bool PrintReceiver::start(std::string& error) {
 
 void PrintReceiver::stop() {
     stopping_ = true;
-    if (listener_ != kInvalidSocket) {
+    const SocketHandle listener = listener_.exchange(kInvalidSocket);
+    if (listener != kInvalidSocket) {
 #ifdef _WIN32
-        shutdown(static_cast<SOCKET>(listener_), SD_BOTH);
+        shutdown(static_cast<SOCKET>(listener), SD_BOTH);
 #else
-        shutdown(static_cast<int>(listener_), SHUT_RDWR);
+        shutdown(static_cast<int>(listener), SHUT_RDWR);
 #endif
-        closeRelaySocket(listener_);
-        listener_ = kInvalidSocket;
+        closeRelaySocket(listener);
     }
     if (thread_.joinable()) {
         thread_.join();
@@ -386,97 +414,95 @@ void PrintReceiver::acceptLoop() {
             break;
         }
         const SocketHandle socket = static_cast<SocketHandle>(client);
-        std::array<std::uint8_t, kProtocolHeaderBytes> header{};
-        if (!receiveAll(socket, header.data(), header.size())) {
-            if (!stopping_) {
-                setResult(ReceiveStatus::IoError, "Incomplete frame header");
+        // One silent sender must not block later print jobs.
+        setReceiveTimeout(socket, kAnswerTimeoutSeconds);
+        std::string error;
+        const ReceiveStatus status = receiveJob(socket, error);
+        const auto answer = static_cast<std::uint8_t>(status);
+        std::string ignored;
+        sendAll(socket, &answer, 1, ignored);
+        closeRelaySocket(socket);
+        if (!stopping_) {
+            if (status != ReceiveStatus::Received) {
+                std::cerr << "Print job failed: " << error << '\n';
             }
-            closeRelaySocket(socket);
-            continue;
+            setResult(status, error);
         }
-        if (!std::equal(kMagic.begin(), kMagic.end(), header.begin())) {
-            setResult(ReceiveStatus::BadMagic, "The PDF frame magic does not match");
-            closeRelaySocket(socket);
-            continue;
-        }
-        const std::uint32_t tokenSize = get32(header.data() + 8);
-        const std::uint64_t pdfSize = get64(header.data() + 12);
-        if (tokenSize == 0 || tokenSize > kMaximumTokenBytes) {
-            setResult(ReceiveStatus::TokenTooLong, "The token length is invalid");
-            closeRelaySocket(socket);
-            continue;
-        }
-        if (pdfSize > kMaximumPdfBytes || pdfSize > SIZE_MAX) {
-            setResult(ReceiveStatus::TooLarge, "The PDF exceeds the 64 MiB limit");
-            closeRelaySocket(socket);
-            continue;
-        }
-        std::string token(tokenSize, '\0');
-        std::vector<std::uint8_t> pdf(static_cast<std::size_t>(pdfSize));
-        if (!receiveAll(socket, reinterpret_cast<std::uint8_t*>(token.data()), token.size()) ||
-            !receiveAll(socket, pdf.data(), pdf.size())) {
-            setResult(ReceiveStatus::IoError, "Incomplete token or PDF payload");
-            closeRelaySocket(socket);
-            continue;
-        }
-        if (!constantTimeEqual(token, config_.token)) {
-            setResult(ReceiveStatus::BadToken, "The client token was rejected");
-            closeRelaySocket(socket);
-            continue;
-        }
-        if (pdf.size() < 5 || std::memcmp(pdf.data(), "%PDF-", 5) != 0) {
-            setResult(ReceiveStatus::NotPdf, "The payload has no PDF header");
-            closeRelaySocket(socket);
-            continue;
-        }
-        Sha256Digest expected{};
-        std::copy_n(header.begin() + 20, expected.size(), expected.begin());
-        const Sha256Digest actual = sha256(pdf);
-        if (!constantTimeEqual(expected.data(), actual.data(), expected.size())) {
-            setResult(ReceiveStatus::DigestMismatch, "The PDF SHA-256 does not match");
-            closeRelaySocket(socket);
-            continue;
-        }
+    }
+}
 
-        std::filesystem::path output;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            ++fileCounter_;
-            output = config_.outputDirectory /
-                ("SecondDesk-" + std::to_string(std::chrono::steady_clock::now()
-                    .time_since_epoch().count()) + "-" + std::to_string(fileCounter_) + ".pdf");
-        }
-        std::ofstream file(output, std::ios::binary | std::ios::trunc);
-        file.write(reinterpret_cast<const char*>(pdf.data()),
-                   static_cast<std::streamsize>(pdf.size()));
-        file.close();
-        if (!file) {
-            setResult(ReceiveStatus::SaveFailed, "Cannot save the received PDF");
-            closeRelaySocket(socket);
-            continue;
-        }
+ReceiveStatus PrintReceiver::receiveJob(SocketHandle socket, std::string& error) {
+    std::array<std::uint8_t, kProtocolHeaderBytes> header{};
+    if (!receiveAll(socket, header.data(), header.size())) {
+        error = "Incomplete frame header";
+        return ReceiveStatus::IoError;
+    }
+    if (!std::equal(kMagic.begin(), kMagic.end(), header.begin())) {
+        error = "The PDF frame magic does not match";
+        return ReceiveStatus::BadMagic;
+    }
+    const std::uint32_t tokenSize = get32(header.data() + 8);
+    const std::uint64_t pdfSize = get64(header.data() + 12);
+    if (tokenSize == 0 || tokenSize > kMaximumTokenBytes) {
+        error = "The token length is invalid";
+        return ReceiveStatus::TokenTooLong;
+    }
+    if (pdfSize > kMaximumPdfBytes || pdfSize > SIZE_MAX) {
+        error = "The PDF exceeds the 64 MiB limit";
+        return ReceiveStatus::TooLarge;
+    }
+    std::string token(tokenSize, '\0');
+    std::vector<std::uint8_t> pdf(static_cast<std::size_t>(pdfSize));
+    if (!receiveAll(socket, reinterpret_cast<std::uint8_t*>(token.data()), token.size()) ||
+        !receiveAll(socket, pdf.data(), pdf.size())) {
+        error = "Incomplete token or PDF payload";
+        return ReceiveStatus::IoError;
+    }
+    if (!constantTimeEqual(token, config_.token)) {
+        error = "The printer code is wrong";
+        return ReceiveStatus::BadToken;
+    }
+    if (pdf.size() < 5 || std::memcmp(pdf.data(), "%PDF-", 5) != 0) {
+        error = "The payload has no PDF header";
+        return ReceiveStatus::NotPdf;
+    }
+    Sha256Digest expected{};
+    std::copy_n(header.begin() + 20, expected.size(), expected.begin());
+    const Sha256Digest actual = sha256(pdf);
+    if (!constantTimeEqual(expected.data(), actual.data(), expected.size())) {
+        error = "The PDF SHA-256 does not match";
+        return ReceiveStatus::DigestMismatch;
+    }
+
+    ++fileCounter_;
+    const std::filesystem::path output = config_.outputDirectory /
+        ("SecondDesk-" + std::to_string(std::chrono::steady_clock::now()
+            .time_since_epoch().count()) + "-" + std::to_string(fileCounter_) + ".pdf");
+    std::ofstream file(output, std::ios::binary | std::ios::trunc);
+    file.write(reinterpret_cast<const char*>(pdf.data()),
+               static_cast<std::streamsize>(pdf.size()));
+    file.close();
+    if (!file) {
+        error = "Cannot save the received PDF";
+        return ReceiveStatus::SaveFailed;
+    }
+    if (config_.printToPrinter) {
 #ifdef _WIN32
-        if (config_.printToPrinter) {
-            const HINSTANCE printResult = ShellExecuteW(nullptr, L"print", output.c_str(),
-                nullptr, output.parent_path().c_str(), SW_HIDE);
-            if (reinterpret_cast<std::intptr_t>(printResult) <= 32) {
-                setResult(ReceiveStatus::PrintFailed,
-                          "The associated PDF print handler rejected the file");
-                closeRelaySocket(socket);
-                continue;
-            }
+        const HINSTANCE printResult = ShellExecuteW(nullptr, L"print", output.c_str(),
+            nullptr, output.parent_path().c_str(), SW_HIDE);
+        if (reinterpret_cast<std::intptr_t>(printResult) <= 32) {
+            // The other PC keeps the document and tries again.
+            std::error_code ignored;
+            std::filesystem::remove(output, ignored);
+            error = "No program on this PC can print PDF files";
+            return ReceiveStatus::PrintFailed;
         }
 #else
-        if (config_.printToPrinter) {
-            setResult(ReceiveStatus::PrintFailed,
-                      "Native ShellExecute printing is available only on Windows");
-            closeRelaySocket(socket);
-            continue;
-        }
+        error = "Printing is available only on Windows";
+        return ReceiveStatus::PrintFailed;
 #endif
-        setResult(ReceiveStatus::Received);
-        closeRelaySocket(socket);
     }
+    return ReceiveStatus::Received;
 }
 
 int runSpoolWatcher(const std::filesystem::path& spoolDirectory,
@@ -486,6 +512,8 @@ int runSpoolWatcher(const std::filesystem::path& spoolDirectory,
         std::uintmax_t size = 0;
         std::filesystem::file_time_type modified;
         unsigned stablePasses = 0;
+        std::chrono::steady_clock::time_point retryAt{};
+        std::string lastError;
     };
     std::map<std::filesystem::path, State> states;
     std::error_code ec;
@@ -497,7 +525,11 @@ int runSpoolWatcher(const std::filesystem::path& spoolDirectory,
     while (!stop) {
         for (std::filesystem::directory_iterator item(spoolDirectory, ec), end;
              !ec && item != end; item.increment(ec)) {
-            if (!item->is_regular_file(ec) || item->path().extension() != ".pdf") {
+            // string() throws on Windows for names outside the system code page.
+            std::string extension = item->path().extension().u8string();
+            std::transform(extension.begin(), extension.end(), extension.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (!item->is_regular_file(ec) || extension != ".pdf") {
                 continue;
             }
             State next;
@@ -514,15 +546,17 @@ int runSpoolWatcher(const std::filesystem::path& spoolDirectory,
             auto previous = states.find(item->path());
             if (previous != states.end() && previous->second.size == next.size &&
                 previous->second.modified == next.modified) {
-                next.stablePasses = previous->second.stablePasses + 1;
+                next = previous->second;
+                ++next.stablePasses;
             }
             states[item->path()] = next;
-            if (next.stablePasses < 1) {
+            if (next.stablePasses < 1 || std::chrono::steady_clock::now() < next.retryAt) {
                 continue;
             }
             std::string error;
             if (sendPdfFile(host, port, token, item->path(), error)) {
-                std::cout << "Printed " << item->path().filename().string() << '\n';
+                std::cout << "Printed " << item->path().filename().u8string() << '\n'
+                          << std::flush;
                 std::filesystem::remove(item->path(), ec);
                 states.erase(item->path());
                 if (ec) {
@@ -530,7 +564,13 @@ int runSpoolWatcher(const std::filesystem::path& spoolDirectory,
                     ec.clear();
                 }
             } else {
-                std::cerr << item->path().filename().string() << ": " << error << '\n';
+                // Keep the document and try again, for example after a reconnect.
+                State& state = states[item->path()];
+                state.retryAt = std::chrono::steady_clock::now() + kRetryDelay;
+                if (state.lastError != error) {
+                    std::cerr << item->path().filename().u8string() << ": " << error << '\n';
+                    state.lastError = error;
+                }
             }
         }
         if (ec) {

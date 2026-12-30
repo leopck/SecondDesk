@@ -291,8 +291,6 @@ std::vector<std::string> buildMicClientHelperArgs(std::uint16_t port) {
         "--client",
         "--connect",
         "127.0.0.1:" + std::to_string(port),
-        "--transport",
-        "tcp",
         "--wait",
     };
 }
@@ -319,8 +317,6 @@ std::vector<std::string> buildMicHostHelperArgs(std::uint16_t hostMicPort) {
         "--host",
         "--bind",
         "127.0.0.1:" + std::to_string(hostMicPort),
-        "--transport",
-        "tcp",
     };
 }
 

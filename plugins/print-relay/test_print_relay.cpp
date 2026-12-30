@@ -1,11 +1,14 @@
 #include "print_relay.h"
 #include "sha256.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -94,6 +97,30 @@ int main() {
         }
     }
     CHECK(pdfFiles == 1);
+    // The watcher keeps a refused job and removes a confirmed one.
+    const auto spool = output / "spool";
+    std::filesystem::create_directories(spool);
+    const auto job = spool / "Report.PDF";
+    std::ofstream(job, std::ios::binary).write(
+        reinterpret_cast<const char*>(pdf.data()), static_cast<std::streamsize>(pdf.size()));
+    for (const std::string token : {"wrong-code", "print-secret"}) {
+        std::atomic<bool> stop{false};
+        std::thread watcher([&] {
+            seconddesk::printrelay::runSpoolWatcher(spool, "127.0.0.1", receiver.port(),
+                                                    token, stop);
+        });
+        const bool right = token == "print-secret";
+        CHECK(receiver.waitForProcessed(right ? 6 : 5, 5s));
+        CHECK(receiver.lastStatus() == (right ? ReceiveStatus::Received
+                                              : ReceiveStatus::BadToken));
+        for (int i = 0; right && std::filesystem::exists(job) && i < 200; ++i) {
+            std::this_thread::sleep_for(10ms);
+        }
+        CHECK(std::filesystem::exists(job) == !right);
+        stop = true;
+        watcher.join();
+    }
+
     receiver.stop();
     std::filesystem::remove_all(output);
 #ifdef _WIN32

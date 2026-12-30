@@ -9,8 +9,8 @@
 #include <thread>
 
 namespace {
-std::atomic<bool> running{true};
-void stopSignal(int) { running = false; }
+std::atomic<bool> stopping{false};
+void stopSignal(int) { stopping = true; }
 
 bool readSecretLine(std::string& out) {
     if (!std::getline(std::cin, out)) {
@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
             return 2;
         }
         return seconddesk::printrelay::runSpoolWatcher(spoolDirectory, host, port,
-                                                       config.token, running);
+                                                       config.token, stopping);
     }
     if (clientMode) {
         if (!hasBind || config.bindAddress.empty() || config.token.empty()) {
@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
         }
         std::cout << "Print receiver listening on " << config.bindAddress << ':'
                   << receiver.port() << '\n' << std::flush;
-        while (running) {
+        while (!stopping) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
         receiver.stop();
