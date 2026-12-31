@@ -72,8 +72,9 @@ prefixes:
 derp:
   server:
     enabled: false
-  urls:
-    - https://controlplane.tailscale.com/derpmap/default
+  urls: []
+  paths:
+    - /opt/hs/derp.yaml
 database:
   type: sqlite
   sqlite:
@@ -93,12 +94,29 @@ unix_socket_permission: "0700"
 $setup = @"
 set -eu
 mkdir -p /opt/hs && cd /opt/hs
-curl -sSfL -o headscale https://github.com/juanfont/headscale/releases/download/v0.29.9/headscale_0.29.9_linux_amd64
-curl -sSfL https://github.com/juanfont/headscale/releases/download/v0.29.9/checksums.txt | sed -n 's/headscale_0.29.9_linux_amd64`$/headscale/p' | sha256sum -c -
 chmod +x headscale
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout server.key -out server.crt -subj /CN=$hostName -addext subjectAltName=DNS:$hostName 2>/dev/null
 echo '{"tagOwners":{"tag:host":[]}}' > policy.json
+cat > derp.yaml <<'END'
+regions:
+  1:
+    regionid: 1
+    regioncode: nyc
+    regionname: New York City
+    nodes:
+      - name: 1f
+        regionid: 1
+        hostname: derp1f.tailscale.com
+END
 "@
+# WSL 1 on the runner has no name lookup, so Windows downloads the server.
+$binary = Join-Path $WorkDir 'headscale'
+Invoke-WebRequest -Uri 'https://github.com/juanfont/headscale/releases/download/v0.29.9/headscale_0.29.9_linux_amd64' -OutFile $binary
+$hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
+Assert-That ($hash -eq 'B40BECB5D94675A05FA7EC11A5CCD0C5C92ECAF03AEE80AFD3B0C05EF1CFE746') 'the test server download is genuine'
+$linuxPath = '/mnt/' + $binary.Substring(0, 1).ToLowerInvariant() + $binary.Substring(2).Replace('\', '/')
+wsl.exe -u root -- bash -c "mkdir -p /opt/hs && cp '$linuxPath' /opt/hs/headscale"
+if ($LASTEXITCODE -ne 0) { throw 'Could not copy the test server' }
 $config.Replace("`r", '') | wsl.exe -u root -- bash -c 'mkdir -p /opt/hs && cat > /opt/hs/config.yaml'
 $setup.Replace("`r", '') | wsl.exe -u root -- bash -s
 if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the test server' }
@@ -108,7 +126,7 @@ Invoke-Server 'cat server.crt' | Set-Content -LiteralPath $certificate -Encoding
 $r = Invoke-Launcher 'server-off' @($server, $fakeKey)
 Assert-That ($r.error -match 'did not answer') 'explains that the server is off'
 
-$serverLog = Join-Path $WorkDir 'headscale.log'
+$serverLog = Join-Path $WorkDir 'server.log'
 Start-Process -FilePath wsl.exe -WindowStyle Hidden -RedirectStandardOutput $serverLog -RedirectStandardError "$serverLog.err" `
     -ArgumentList '-d Debian-13 -u root -- bash -c "cd /opt/hs && exec ./headscale serve -c config.yaml"'
 Import-Certificate -FilePath $certificate -CertStoreLocation Cert:\LocalMachine\Root | Out-Null

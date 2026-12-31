@@ -315,7 +315,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: seconddesk-away-logs
-          path: ${{ runner.temp }}/SecondDesk-away/**
+          path: |
+            ${{ runner.temp }}/SecondDesk-away/**
+            !${{ runner.temp }}/SecondDesk-away/headscale
           if-no-files-found: ignore
 
   live-stream:
