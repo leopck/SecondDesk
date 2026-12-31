@@ -27,8 +27,9 @@ If you have not set up the home server yet, follow
    Tailscale IP address. You will type this on your phone.
 6. Confirm **Allow connections to this PC** is turned on in **This PC**.
 
-Host PC logins (`tag:host`) do not expire, so your PC stays connected even if
-you travel for months.
+After a PC restart, SecondDesk may show **"Tailscale is connecting..."** for a
+few seconds while the VPN reconnects. Host PC logins (`tag:host`) do not
+expire, so your PC stays connected even if you travel for months.
 
 > **Encryption check:** WireGuard encrypts all VPN traffic end to end. For
 > extra protection on your home LAN as well, open `https://127.0.0.1:47990` on
@@ -37,10 +38,13 @@ you travel for months.
 
 ## 2. Set up your phone or tablet
 
-Install the official **Tailscale** app alongside **SecondDesk**:
+You need **two separate apps** on your phone or tablet:
 
-- **iPhone / iPad:** App Store -> **Tailscale**
-- **Android:** Google Play Store or F-Droid -> **Tailscale**
+1. **SecondDesk** (separate download from the SecondDesk releases page — not
+   bundled with Tailscale).
+2. The official **Tailscale** app:
+   - **iPhone / iPad:** App Store -> **Tailscale**
+   - **Android:** Google Play Store or F-Droid -> **Tailscale**
 
 First, create a one-time key on your home server:
 

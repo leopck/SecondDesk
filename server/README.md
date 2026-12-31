@@ -158,18 +158,25 @@ things:
 ### 1. Address discovery for direct connections (default vs `--own-relay-only`)
 
 If your home PC only asks a STUN discovery server on its own LAN, it sees a
-private LAN IP (`192.168.x.x`) instead of your public IP. When you connect from
-outside (especially over mobile data), direct peer-to-peer connections can fail
-and fall back to the slower relay.
+private LAN IP (`192.168.x.x`) instead of your public IP. That can prevent
+direct peer-to-peer connections from outside and force traffic through the
+slower relay.
 
 - **Default (recommended):** Headscale keeps Tailscale's public relay list for
   address discovery and as a fallback. Your stream stays end-to-end encrypted;
   public relays see only device IPs and packet timing, never your screen,
   clipboard, or keys.
 - **Strict self-hosted mode:** pass `--own-relay-only` to `./setup.sh` to
-  disable Tailscale's public relay list and use only your home relay. Direct
-  connections from mobile data may fall back to your home relay if your router
-  lacks hairpin NAT.
+  disable Tailscale's public relay list and use only your home relay. Without
+  external address discovery or router port mapping, outside devices can fall
+  back to your home relay.
+- **Mobile data / symmetric NAT and router port mapping (UPnP / NAT-PMP):**
+  when a phone is behind a strict (symmetric) mobile NAT and your home router
+  drops unsolicited UDP packets, direct hole-punching can fail even with
+  external STUN and fall back to a relay. Enabling **NAT-PMP** or **UPnP** on
+  your home router lets the PC request a direct UDP port mapping from the
+  router so symmetric-NAT phones can connect directly (trade-off: any device on
+  your home LAN can ask the router to open a port without prompting you).
 
 ### 2. Phones on home Wi-Fi reaching `https://desk.example.com` (TCP 443)
 
@@ -218,10 +225,14 @@ Alternatives:
 - **Works on mobile data, fails on home Wi-Fi:** your router lacks TCP 443
   hairpin NAT. Add a local DNS entry on your router for your server domain
   pointing to the server's LAN IP.
+- **"Tailscale is connecting..." after a restart:** this message can show for
+  a few seconds while Tailscale reconnects after a PC or server restart. Wait a
+  moment before retrying.
 - **Stream connects but feels sluggish or high latency:** run
   `tailscale ping <host-ip>` on a laptop. If it shows `via DERP(...)` instead
-  of a direct IP, check that UDP 3478 is forwarded and that you did not enable
-  `--own-relay-only` behind a non-hairpin router.
+  of a direct IP, check that UDP 3478 is forwarded, keep the default relay list
+  enabled (not `--own-relay-only`), and consider enabling NAT-PMP or UPnP on
+  your home router for mobile-data (symmetric NAT) networks.
 - **`./desk remove` says the name is ambiguous:** two devices share that label.
   Run `./desk list` and pass the numeric `ID` instead.
 - **Lost or stolen phone:** run `./desk remove "My iPhone"` at once, then

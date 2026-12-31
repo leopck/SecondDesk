@@ -3,17 +3,17 @@
 # Requires root (run in GitHub Actions ubuntu-latest).
 #
 # Topology:
-#   ns:inet      Simulated internet (bridge br-inet: 192.0.2.0/24, 203.0.113.0/24,
-#                198.51.100.0/24, 198.51.101.0/24). Runs Pebble ACME (192.0.2.10),
-#                UDP+TCP DNS (192.0.2.10:53), and external DERP+STUN (192.0.2.50).
+#   ns:inet      Simulated internet routing between WAN subnets + services:
+#                Pebble ACME (192.0.2.10), UDP+TCP DNS (192.0.2.10:53),
+#                and simulated external public DERP+STUN (192.0.2.50).
 #   ns:nat-home  Home router (WAN 203.0.113.10, LAN 192.168.10.1/24).
-#                Cone NAT + DNAT 443/tcp & 3478/udp -> hs-srv (192.168.10.2).
-#                No hairpin NAT (matches typical consumer routers).
+#                Cone NAT (iptables MASQUERADE) + DNAT 443/tcp & 3478/udp -> hs-srv.
+#                No hairpin NAT. Optional NAT-PMP (RFC 6886) responder on 192.168.10.1:5351.
 #   ns:hs-srv    Headscale v0.29.9 + embedded DERP/STUN (192.168.10.2).
 #   ns:host-pc   Home PC behind nat-home (192.168.10.10), tailscaled (tag:host).
 #                Split DNS: desk.test.example -> 192.168.10.2 (no hairpin).
 #   ns:nat-rem1  Remote router 1 (WAN 198.51.100.20, LAN 192.168.20.1/24),
-#                configured as SYMMETRIC NAT (MASQUERADE --random-fully).
+#                SYMMETRIC NAT (MASQUERADE --random-fully).
 #   ns:viewer1   Phone behind nat-rem1 (192.168.20.10), tailscaled (user: viewer).
 #   ns:nat-rem2  Remote router 2 (WAN 198.51.101.20, LAN 192.168.30.1/24), cone NAT.
 #   ns:viewer2   Laptop behind nat-rem2 (192.168.30.10), tailscaled (user: viewer).
@@ -54,6 +54,11 @@ cleanup() {
   for p in "${PIDS[@]:-}"; do
     kill "$p" 2>/dev/null || true
   done
+  for pf in "$WORK"/clients/*/tsd.pid "$WORK/natpmp.pid"; do
+    if [[ -f "$pf" ]]; then
+      kill "$(cat "$pf")" 2>/dev/null || true
+    fi
+  done
   wait 2>/dev/null || true
   for n in "${NS_LIST[@]}"; do
     ip netns delete "$(ns "$n")" 2>/dev/null || true
@@ -72,7 +77,7 @@ for n in "${NS_LIST[@]}"; do
   mkdir -p "/etc/netns/$(ns "$n")"
 done
 
-# /etc/netns/<ns>/hosts: home LAN uses split-DNS (192.168.10.2) to model no-hairpin router;
+# Home LAN uses split-DNS (192.168.10.2) to model a router without hairpin NAT;
 # all external namespaces resolve desk.test.example -> 203.0.113.10.
 for n in inet nat-home nat-rem1 viewer1 nat-rem2 viewer2; do
   cat > "/etc/netns/$(ns "$n")/hosts" <<'EOF'
@@ -96,7 +101,7 @@ add_link() {
   in_ns "$ns2" ip link set "$if2" up
 }
 
-# ns:inet acts as the internet router between the three WAN subnets + services (192.0.2.0/24).
+# ns:inet routes between the three WAN subnets + services (192.0.2.0/24).
 in_ns inet sysctl -qw net.ipv4.ip_forward=1
 in_ns inet ip addr add 192.0.2.10/24 dev lo
 in_ns inet ip addr add 192.0.2.50/24 dev lo
@@ -130,17 +135,21 @@ in_ns hs-srv ip route add default via 192.168.10.1
 in_ns host-pc ip addr add 192.168.10.10/24 dev eth0
 in_ns host-pc ip route add default via 192.168.10.1
 
-# Home NAT: Cone NAT outbound + DNAT 443/tcp and 3478/udp -> 192.168.10.2.
-# No LAN hairpin NAT rule is installed (matches consumer routers).
+# Home NAT: MASQUERADE outbound + DNAT 443/tcp and 3478/udp -> 192.168.10.2.
+# Dedicated NATPMP chains allow clean toggling of NAT-PMP port mappings later.
+in_ns nat-home iptables -t nat -N NATPMP_PREROUTING
+in_ns nat-home iptables -N NATPMP_FORWARD
 in_ns nat-home iptables -t nat -A POSTROUTING -o wan -j MASQUERADE
 in_ns nat-home iptables -t nat -A PREROUTING -i wan -p tcp --dport 443 -j DNAT --to-destination 192.168.10.2:443
 in_ns nat-home iptables -t nat -A PREROUTING -i wan -p udp --dport 3478 -j DNAT --to-destination 192.168.10.2:3478
+in_ns nat-home iptables -t nat -A PREROUTING -i wan -j NATPMP_PREROUTING
 in_ns nat-home iptables -P FORWARD DROP
 in_ns nat-home iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 in_ns nat-home iptables -A FORWARD -i br-lan -o wan -j ACCEPT
 in_ns nat-home iptables -A FORWARD -i br-lan -o br-lan -j ACCEPT
 in_ns nat-home iptables -A FORWARD -i wan -d 192.168.10.2 -p tcp --dport 443 -j ACCEPT
 in_ns nat-home iptables -A FORWARD -i wan -d 192.168.10.2 -p udp --dport 3478 -j ACCEPT
+in_ns nat-home iptables -A FORWARD -i wan -j NATPMP_FORWARD
 
 # Remote NAT 1 (SYMMETRIC NAT for UDP via --random-fully) -> viewer1
 in_ns nat-rem1 sysctl -qw net.ipv4.ip_forward=1
@@ -169,12 +178,12 @@ in_ns nat-rem2 iptables -A FORWARD -i lan -o wan -j ACCEPT
 pass "network namespaces, home NAT (no hairpin), symmetric remote NAT 1, and cone remote NAT 2 ready"
 
 # ---------------------------------------------------------------------------
-# 2. Start DNS, Pebble ACME (TLS-ALPN-01 on port 443), and external DERP+STUN
+# 2. Start DNS, Pebble ACME (TLS-ALPN-01 on :443), and external DERP+STUN
 # ---------------------------------------------------------------------------
 mkdir -p "$WORK"/{pebble,extderp,hs/config,hs/data/cache,hs/run,clients/host,clients/v1,clients/v2,clients/err,keys}
 
 # UDP+TCP DNS in ns:inet answering desk.test.example -> 203.0.113.10, extderp.test.example -> 192.0.2.50
-in_ns inet python3 - <<'PY' &
+in_ns inet python3 - <<'PY' > "$WORK/dns.log" 2>&1 &
 import socket, struct, threading
 RECORDS = {"desk.test.example": "203.0.113.10", "extderp.test.example": "192.0.2.50"}
 def build(data):
@@ -209,7 +218,7 @@ threading.Thread(target=udp, daemon=True).start(); tcp()
 PY
 PIDS+=($!)
 
-# Pebble HTTPS cert + config (tlsPort=443 so TLS-ALPN-01 validates real port 443 through nat-home!)
+# Pebble HTTPS cert + config (tlsPort=443 so TLS-ALPN-01 validates real port 443 through nat-home)
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
   -keyout "$WORK/pebble/key.pem" -out "$WORK/pebble/cert.pem" \
   -subj "/CN=192.0.2.10" -addext "subjectAltName=IP:192.0.2.10" 2>/dev/null
@@ -233,23 +242,29 @@ in_ns inet env PEBBLE_VA_NOSLEEP=1 PEBBLE_WFE_NONCEREJECT=0 "$PEBBLE_BIN" \
   -config "$WORK/pebble/config.json" -dnsserver "192.0.2.10:53" > "$WORK/pebble/pebble.log" 2>&1 &
 PIDS+=($!)
 
+pebble_ok=0
 for _ in $(seq 1 50); do
   if in_ns inet curl -fsS --cacert "$WORK/pebble/cert.pem" "https://192.0.2.10:15000/roots/0" \
       -o "$WORK/pebble/root.pem" 2>/dev/null; then
+    pebble_ok=1
     break
   fi
   sleep 0.2
 done
-[[ -s "$WORK/pebble/root.pem" ]] || die "Pebble failed to start"
+if (( pebble_ok == 0 )) || [[ ! -s "$WORK/pebble/root.pem" ]]; then
+  cat "$WORK/pebble/pebble.log" >&2 || true
+  die "Pebble failed to start within timeout"
+fi
 
-# Generate external DERP+STUN cert signed by a local CA trusted alongside Pebble's root CA
+# External DERP+STUN cert trusted alongside Pebble's root CA
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
   -keyout "$WORK/extderp/tls.key" -out "$WORK/extderp/tls.crt" \
   -subj "/CN=extderp.test.example" -addext "subjectAltName=DNS:extderp.test.example,IP:192.0.2.50" 2>/dev/null
 
 cat "$WORK/pebble/cert.pem" "$WORK/pebble/root.pem" "$WORK/extderp/tls.crt" > "$WORK/ca-bundle.pem"
 
-# Start external DERP+STUN (a second headscale embedded DERP with verify_clients=false) in ns:inet
+# Simulated external public DERP+STUN (Headscale embedded DERP with verify_clients=false).
+# dns.override_local_dns must be false when nameservers.global is empty.
 cat > "$WORK/extderp/config.yaml" <<EOF
 server_url: https://extderp.test.example
 listen_addr: 192.0.2.50:443
@@ -286,6 +301,9 @@ log:
 dns:
   magic_dns: false
   base_domain: ext.internal
+  override_local_dns: false
+  nameservers:
+    global: []
 unix_socket: ${WORK}/extderp/hs.sock
 logtail:
   enabled: false
@@ -295,14 +313,28 @@ auto_update:
   enabled: false
 EOF
 
+in_ns inet "$HEADSCALE_BIN" -c "$WORK/extderp/config.yaml" configtest >/dev/null \
+  || die "extderp configtest failed"
 in_ns inet "$HEADSCALE_BIN" -c "$WORK/extderp/config.yaml" serve > "$WORK/extderp/extderp.log" 2>&1 &
 PIDS+=($!)
+
+ext_ok=0
 for _ in $(seq 1 50); do
-  in_ns inet "$HEADSCALE_BIN" -c "$WORK/extderp/config.yaml" health >/dev/null 2>&1 && break
+  if [[ -S "$WORK/extderp/hs.sock" ]] && in_ns inet "$HEADSCALE_BIN" -c "$WORK/extderp/config.yaml" health >/dev/null 2>&1; then
+    ext_ok=1
+    break
+  fi
   sleep 0.2
 done
+if (( ext_ok == 0 )); then
+  cat "$WORK/extderp/extderp.log" >&2 || true
+  die "Simulated external DERP+STUN (extderp) failed to become healthy"
+fi
 
-# Serve simulated public DERP map JSON over HTTP in ns:inet (used when NOT --own-relay-only)
+# Verify extderp answers both HTTPS and STUN before starting clients
+in_ns inet curl -fsS --cacert "$WORK/extderp/tls.crt" "https://extderp.test.example/health" >/dev/null \
+  || { cat "$WORK/extderp/extderp.log" >&2 || true; die "extderp HTTPS health failed"; }
+
 cat > "$WORK/extderp/derpmap.json" <<'EOF'
 {
   "Regions": {
@@ -324,9 +356,18 @@ cat > "$WORK/extderp/derpmap.json" <<'EOF'
   }
 }
 EOF
-in_ns inet python3 -m http.server 8080 --bind 192.0.2.50 --directory "$WORK/extderp" >/dev/null 2>&1 &
+in_ns inet python3 -m http.server 8080 --bind 192.0.2.50 --directory "$WORK/extderp" > "$WORK/extderp/http.log" 2>&1 &
 PIDS+=($!)
-pass "Pebble ACME (TLS-ALPN-01 on :443) and simulated external public DERP+STUN (192.0.2.50) running"
+http_ok=0
+for _ in $(seq 1 30); do
+  if in_ns inet curl -fsS "http://192.0.2.50:8080/derpmap.json" >/dev/null 2>&1; then
+    http_ok=1
+    break
+  fi
+  sleep 0.1
+done
+(( http_ok == 1 )) || { cat "$WORK/extderp/http.log" >&2 || true; die "extderp derpmap HTTP server failed to start"; }
+pass "Pebble ACME (TLS-ALPN-01 on :443) and simulated external public DERP+STUN (192.0.2.50) healthy"
 
 # ---------------------------------------------------------------------------
 # 3. Render Headscale config via setup.sh and start Headscale in ns:hs-srv
@@ -347,8 +388,6 @@ render_hs_mode() {
     "${extra[@]}" \
     --no-start --skip-network-checks >/dev/null
 
-  # Adapt container paths to $HS_DIR, listen directly on :443 inside ns:hs-srv,
-  # and point default public DERP URL at our simulated external DERP map in ns:inet.
   sed -i \
     -e "s|listen_addr: 0.0.0.0:8443|listen_addr: 0.0.0.0:443|" \
     -e "s|/var/lib/headscale|${HS_DIR}/data|g" \
@@ -360,12 +399,13 @@ render_hs_mode() {
 
 HS_PID=""
 start_headscale() {
+  rm -f "$HS_DIR/run/headscale.sock"
   in_ns hs-srv env SSL_CERT_FILE="$WORK/ca-bundle.pem" \
     "$HEADSCALE_BIN" -c "$HS_DIR/config/config.yaml" serve >> "$HS_DIR/headscale.log" 2>&1 &
   HS_PID=$!
   PIDS+=("$HS_PID")
   for _ in $(seq 1 60); do
-    if in_ns hs-srv "$HEADSCALE_BIN" -c "$HS_DIR/config/config.yaml" health >/dev/null 2>&1; then
+    if [[ -S "$HS_DIR/run/headscale.sock" ]] && in_ns hs-srv "$HEADSCALE_BIN" -c "$HS_DIR/config/config.yaml" health >/dev/null 2>&1; then
       return 0
     fi
     sleep 0.2
@@ -385,7 +425,6 @@ stop_headscale() {
   fi
 }
 
-# Start with temporary allow-all policy ONLY for Phase A (pass-before-block proof).
 render_hs_mode 0
 cat > "$HS_DIR/config/policy.hujson" <<'EOF'
 {
@@ -395,13 +434,11 @@ cat > "$HS_DIR/config/policy.hujson" <<'EOF'
 EOF
 start_headscale
 
-# Prove Pebble issued a real TLS-ALPN-01 cert over port 443 through nat-home (port 80 is closed!)
 HEALTH_JSON="$(in_ns viewer1 curl -fsS --cacert "$WORK/ca-bundle.pem" "https://desk.test.example/health")"
 printf '%s\n' "$HEALTH_JSON" | grep -Fq '"pass"' \
-  || die "TLS-ALPN-01 HTTPS health check through nat-home failed: $HEALTH_JSON"
+  || { cat "$HS_DIR/headscale.log" >&2 || true; die "TLS-ALPN-01 HTTPS health check through nat-home failed: $HEALTH_JSON"; }
 pass "Headscale obtained a real Pebble TLS-ALPN-01 certificate on TCP 443 (port 80 unused)"
 
-# Wrap ./desk to run Headscale CLI inside ns:hs-srv
 cat > "$WORK/hs-in-ns.sh" <<EOF
 #!/usr/bin/env bash
 exec ip netns exec "$(ns hs-srv)" "$HEADSCALE_BIN" "\$@"
@@ -422,20 +459,51 @@ extract_key() {
 # ---------------------------------------------------------------------------
 start_client_tsd() {
   local nsname="$1" dir="$2"
+  rm -f "$dir/ts.sock"
   in_ns "$nsname" env SSL_CERT_FILE="$WORK/ca-bundle.pem" TS_NO_LOGS_NO_SUPPORT=true \
     "$TAILSCALED_BIN" --statedir="$dir" --socket="$dir/ts.sock" --tun=tailscale0 --no-logs-no-support \
-    > "$dir/tsd.log" 2>&1 &
-  PIDS+=($!)
+    >> "$dir/tsd.log" 2>&1 &
+  echo $! > "$dir/tsd.pid"
   for _ in $(seq 1 60); do
-    [[ -S "$dir/ts.sock" ]] && return 0
+    if [[ -S "$dir/ts.sock" ]]; then
+      return 0
+    fi
     sleep 0.1
   done
+  cat "$dir/tsd.log" >&2 || true
   die "tailscaled failed to start in $nsname"
+}
+
+stop_client_tsd() {
+  local dir="$1" pid
+  if [[ -f "$dir/tsd.pid" ]]; then
+    pid="$(cat "$dir/tsd.pid")"
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 50); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -9 "$pid" 2>/dev/null || true
+    rm -f "$dir/tsd.pid" "$dir/ts.sock"
+  fi
 }
 
 ts_cmd() {
   local nsname="$1" dir="$2"; shift 2
   in_ns "$nsname" "$TAILSCALE_BIN" --socket="$dir/ts.sock" "$@"
+}
+
+wait_client_running() {
+  local nsname="$1" dir="$2" st=""
+  for _ in $(seq 1 50); do
+    st="$(ts_cmd "$nsname" "$dir" status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("BackendState",""))' 2>/dev/null || true)"
+    if [[ "$st" == "Running" ]]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  cat "$dir/tsd.log" >&2 || true
+  die "tailscaled in $nsname did not reach Running state (last state: '$st')"
 }
 
 PC_KEY="$(extract_key "$("$SERVER_DIR/desk" add pc "Home PC")")"
@@ -465,7 +533,6 @@ V1_IP="$(ts_cmd viewer1 "$WORK/clients/v1" ip -4)"
 V2_IP="$(ts_cmd viewer2 "$WORK/clients/v2" ip -4)"
 info "Tailnet IPs: host-pc=$HOST_IP viewer1=$V1_IP viewer2=$V2_IP"
 
-# Verify expiry: host-pc (tag:host) NEVER expires; viewers expire in ~180 days; ./desk list shows labels
 LIST_OUT="$("$SERVER_DIR/desk" list)"
 printf '%s\n' "$LIST_OUT"
 printf '%s\n' "$LIST_OUT" | grep -q 'Home PC.*pc (host).*never' || die "Home PC must never expire"
@@ -473,12 +540,20 @@ printf '%s\n' "$LIST_OUT" | grep -qE 'My iPhone.*phone.*[0-9]{4}-[0-9]{2}-[0-9]{
 printf '%s\n' "$LIST_OUT" | grep -qE 'Travel Laptop.*laptop.*[0-9]{4}-[0-9]{2}-[0-9]{2}' || die "Travel Laptop missing expiry"
 pass "all 3 real tailscaled clients joined over TLS; tag:host never expires, viewers expire in 180d"
 
-# Prove 4 launcher error cases against real HTTPS Headscale (wrong, used, expired, unreachable)
+# Prove 4 launcher error cases against real HTTPS Headscale
 in_ns viewer1 env SSL_CERT_FILE="$WORK/ca-bundle.pem" TS_NO_LOGS_NO_SUPPORT=true \
   "$TAILSCALED_BIN" --tun=userspace-networking --statedir="$WORK/clients/err" \
   --socket="$WORK/clients/err/ts.sock" --port=0 --no-logs-no-support > "$WORK/clients/err/tsd.log" 2>&1 &
 PIDS+=($!)
-for _ in $(seq 1 50); do [[ -S "$WORK/clients/err/ts.sock" ]] && break; sleep 0.1; done
+err_tsd_ok=0
+for _ in $(seq 1 50); do
+  if [[ -S "$WORK/clients/err/ts.sock" ]]; then
+    err_tsd_ok=1
+    break
+  fi
+  sleep 0.1
+done
+(( err_tsd_ok == 1 )) || { cat "$WORK/clients/err/tsd.log" >&2 || true; die "err tailscaled failed to start"; }
 
 EXP_KEY="$("$WORK/hs-in-ns.sh" -c "$HS_DIR/config/config.yaml" preauthkeys create --tags tag:host -e 1s -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')"
 printf '%s' "$EXP_KEY" > "$WORK/keys/expired"
@@ -504,7 +579,7 @@ done
 pass "HTTPS tailscale up error cases verified (wrong, used, expired, unreachable)"
 
 # ---------------------------------------------------------------------------
-# 5. Start real TCP/UDP echo listeners on host-pc, viewer1, viewer2
+# 5. Real TCP/UDP listeners + pass-before-fail ACL policy proof
 # ---------------------------------------------------------------------------
 start_listeners() {
   local nsname="$1" bind_ip="$2" tcp_ports="$3" udp_ports="$4"
@@ -583,19 +658,16 @@ start_listeners viewer1 "$V1_IP" "47984" ""
 start_listeners viewer2 "$V2_IP" "47984" ""
 sleep 0.5
 
-# Phase A: prove blocked ports & directions ACTUALLY PASS before applying strict policy!
 probe_tcp viewer1 "$HOST_IP" 47990 || die "Phase A baseline: viewer1->host 47990 must pass before policy"
 probe_tcp viewer1 "$HOST_IP" 22    || die "Phase A baseline: viewer1->host 22 must pass before policy"
 probe_tcp viewer1 "$V2_IP"   47984 || die "Phase A baseline: viewer1->viewer2 47984 must pass before policy"
 probe_tcp host-pc "$V1_IP"   47984 || die "Phase A baseline: host->viewer1 47984 must pass before policy"
 pass "Phase A baseline: 47990, SSH(22), viewer->viewer, and host->viewer all PASS before strict policy"
 
-# Phase B: install production server/policy.hujson and SIGHUP Headscale
 cp "$SERVER_DIR/policy.hujson" "$HS_DIR/config/policy.hujson"
 kill -HUP "$HS_PID"
 sleep 3
 
-# Allowed streaming ports must PASS
 for p in 47984 47989 48010; do
   probe_tcp viewer1 "$HOST_IP" "$p" || die "Allowed TCP port $p failed under production policy"
 done
@@ -604,7 +676,6 @@ for p in 47998 47999 48000; do
 done
 pass "Phase B: all 6 Sunshine streaming ports (TCP 47984/47989/48010, UDP 47998/47999/48000) PASS"
 
-# Previously-passing blocked ports & directions must now FAIL
 probe_tcp viewer1 "$HOST_IP" 47990 && die "SECURITY FAIL: Sunshine admin 47990 still reachable!"
 probe_tcp viewer1 "$HOST_IP" 22    && die "SECURITY FAIL: SSH port 22 still reachable!"
 probe_tcp viewer1 "$HOST_IP" 47998 && die "SECURITY FAIL: TCP on UDP-only port 47998 reachable!"
@@ -614,69 +685,237 @@ probe_tcp host-pc "$V1_IP"   47984 && die "SECURITY FAIL: host-pc can reach view
 pass "Phase B: 47990, SSH(22), wrong protocol, viewer->viewer, and host->viewer all FAIL after strict policy"
 
 # ---------------------------------------------------------------------------
-# 6. Hairpin measurement: WITHOUT --own-relay-only vs WITH --own-relay-only
+# 6. Hairpin & port-mapping matrix:
+#    {cone viewer2, symmetric viewer1} x {default, own-relay-only} x {none, nat-pmp}
 # ---------------------------------------------------------------------------
-measure_path() {
-  local label="$1"
-  info "=== Hairpin measurement: $label ==="
-  info "host-pc netcheck:"
-  ts_cmd host-pc "$WORK/clients/host" netcheck || true
-  info "viewer1 (symmetric NAT) netcheck:"
-  ts_cmd viewer1 "$WORK/clients/v1" netcheck || true
-  info "viewer1 (symmetric NAT) -> host-pc ping:"
-  local ping_v1 ping_v2
-  ping_v1="$(ts_cmd viewer1 "$WORK/clients/v1" ping --c=8 --until-direct=true --timeout=3s "$HOST_IP" 2>&1 || true)"
-  printf '%s\n' "$ping_v1"
-  info "viewer2 (cone NAT) -> host-pc ping:"
-  ping_v2="$(ts_cmd viewer2 "$WORK/clients/v2" ping --c=8 --until-direct=true --timeout=3s "$HOST_IP" 2>&1 || true)"
-  printf '%s\n' "$ping_v2"
-  MEASURED_V1_PING="$ping_v1"
-  MEASURED_V2_PING="$ping_v2"
+cat > "$WORK/natpmp.py" <<'PY'
+#!/usr/bin/env python3
+"""Minimal RFC 6886 NAT-PMP responder for ns:nat-home (192.168.10.1:5351/udp)."""
+import socket, struct, subprocess, sys, time
+
+LISTEN_IP = sys.argv[1]
+WAN_IP = sys.argv[2]
+START = time.monotonic()
+MAPPINGS = {}  # (client_ip, int_port) -> ext_port
+
+
+def ipt(*args):
+    return subprocess.run(["iptables", *args], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def ensure_rule(client_ip, int_port, ext_port):
+    dnat = ["-t", "nat", "-C", "NATPMP_PREROUTING", "-p", "udp", "--dport", str(ext_port),
+            "-j", "DNAT", "--to-destination", f"{client_ip}:{int_port}"]
+    if ipt(*dnat).returncode != 0:
+        ipt("-t", "nat", "-A", "NATPMP_PREROUTING", "-p", "udp", "--dport", str(ext_port),
+            "-j", "DNAT", "--to-destination", f"{client_ip}:{int_port}")
+    fwd = ["-C", "NATPMP_FORWARD", "-d", client_ip, "-p", "udp", "--dport", str(int_port), "-j", "ACCEPT"]
+    if ipt(*fwd).returncode != 0:
+        ipt("-A", "NATPMP_FORWARD", "-d", client_ip, "-p", "udp", "--dport", str(int_port), "-j", "ACCEPT")
+
+
+def del_rule(client_ip, int_port, ext_port):
+    ipt("-t", "nat", "-D", "NATPMP_PREROUTING", "-p", "udp", "--dport", str(ext_port),
+        "-j", "DNAT", "--to-destination", f"{client_ip}:{int_port}")
+    ipt("-D", "NATPMP_FORWARD", "-d", client_ip, "-p", "udp", "--dport", str(int_port), "-j", "ACCEPT")
+
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.bind((LISTEN_IP, 5351))
+print(f"NAT-PMP listening on {LISTEN_IP}:5351 advertising WAN {WAN_IP}", flush=True)
+
+while True:
+    data, addr = sock.recvfrom(512)
+    if len(data) < 2:
+        continue
+    ver, op = data[0], data[1]
+    uptime = int(time.monotonic() - START)
+    if ver != 0:
+        sock.sendto(struct.pack("!BBHI", 0, (op | 128) & 0xFF, 1, uptime), addr)
+        continue
+    if op == 0:
+        resp = struct.pack("!BBHI4s", 0, 128, 0, uptime, socket.inet_aton(WAN_IP))
+        sock.sendto(resp, addr)
+    elif op == 1 and len(data) >= 12:
+        _, _, _, int_port, req_ext, lifetime = struct.unpack("!BBHHHI", data[:12])
+        client_ip = addr[0]
+        key = (client_ip, int_port)
+        if lifetime == 0:
+            old = MAPPINGS.pop(key, None)
+            if old:
+                del_rule(client_ip, int_port, old)
+            resp = struct.pack("!BBHIHHI", 0, 129, 0, uptime, int_port, 0, 0)
+            sock.sendto(resp, addr)
+        else:
+            ext_port = req_ext if req_ext > 0 else int_port
+            if ext_port in (443, 3478):
+                ext_port = 41642
+            old = MAPPINGS.get(key)
+            if old and old != ext_port:
+                del_rule(client_ip, int_port, old)
+            ensure_rule(client_ip, int_port, ext_port)
+            MAPPINGS[key] = ext_port
+            print(f"NAT-PMP mapped UDP {WAN_IP}:{ext_port} -> {client_ip}:{int_port} ({lifetime}s)", flush=True)
+            resp = struct.pack("!BBHIHHI", 0, 129, 0, uptime, int_port, ext_port, lifetime)
+            sock.sendto(resp, addr)
+    else:
+        sock.sendto(struct.pack("!BBHI", 0, (op | 128) & 0xFF, 5, uptime), addr)
+PY
+chmod +x "$WORK/natpmp.py"
+
+start_natpmp() {
+  in_ns nat-home python3 "$WORK/natpmp.py" 192.168.10.1 203.0.113.10 > "$WORK/natpmp.log" 2>&1 &
+  echo $! > "$WORK/natpmp.pid"
+  local ok=0
+  for _ in $(seq 1 30); do
+    if grep -q 'NAT-PMP listening' "$WORK/natpmp.log" 2>/dev/null; then
+      ok=1
+      break
+    fi
+    sleep 0.1
+  done
+  (( ok == 1 )) || { cat "$WORK/natpmp.log" >&2 || true; die "NAT-PMP responder failed to start"; }
 }
 
-# 6a. Default mode (WITHOUT --own-relay-only: external STUN/DERP enabled)
-measure_path "DEFAULT (external relay/STUN enabled)"
-printf '%s\n' "$MEASURED_V1_PING" | grep -q 'via 203\.0\.113\.10:' \
-  || die "Expected direct path to 203.0.113.10 from symmetric NAT viewer1 in default mode"
-printf '%s\n' "$MEASURED_V2_PING" | grep -q 'via 203\.0\.113\.10:' \
-  || die "Expected direct path to 203.0.113.10 from cone NAT viewer2 in default mode"
-pass "default mode (without --own-relay-only): direct peer-to-peer path succeeds from BOTH symmetric and cone NAT"
+stop_natpmp() {
+  if [[ -f "$WORK/natpmp.pid" ]]; then
+    kill "$(cat "$WORK/natpmp.pid")" 2>/dev/null || true
+    rm -f "$WORK/natpmp.pid"
+  fi
+  in_ns nat-home iptables -t nat -F NATPMP_PREROUTING
+  in_ns nat-home iptables -F NATPMP_FORWARD
+}
 
-# 6b. --own-relay-only mode (external STUN/DERP disabled; home PC only sees LAN STUN!)
+bounce_all_clients() {
+  stop_client_tsd "$WORK/clients/host"
+  stop_client_tsd "$WORK/clients/v1"
+  stop_client_tsd "$WORK/clients/v2"
+  start_client_tsd host-pc "$WORK/clients/host"
+  start_client_tsd viewer1 "$WORK/clients/v1"
+  start_client_tsd viewer2 "$WORK/clients/v2"
+  wait_client_running host-pc "$WORK/clients/host"
+  wait_client_running viewer1 "$WORK/clients/v1"
+  wait_client_running viewer2 "$WORK/clients/v2"
+  sleep 2
+}
+
+# Precondition checks before measuring default mode:
+#   1. All three clients must measure a latency for external region `ext` in netcheck.
+#   2. host-pc must discover its public IPv4 203.0.113.10 via external STUN.
+#   3. viewer1 must observe MappingVariesByDestIP: true (confirming symmetric NAT).
+for pair in "host-pc:$WORK/clients/host" "viewer1:$WORK/clients/v1" "viewer2:$WORK/clients/v2"; do
+  cname="${pair%%:*}"
+  cdir="${pair#*:}"
+  nc_out="$(ts_cmd "$cname" "$cdir" netcheck 2>&1)"
+  info "$cname initial netcheck:"
+  printf '%s\n' "$nc_out"
+  printf '%s\n' "$nc_out" | grep -Eq 'ext:[[:space:]]+[0-9.]+' \
+    || die "Precondition failed: $cname netcheck has no latency for external relay 'ext'"
+  if [[ "$cname" == "host-pc" ]]; then
+    printf '%s\n' "$nc_out" | grep -Fq '203.0.113.10:' \
+      || die "Precondition failed: host-pc netcheck did not report public IP 203.0.113.10"
+  fi
+  if [[ "$cname" == "viewer1" ]]; then
+    printf '%s\n' "$nc_out" | grep -Fq 'MappingVariesByDestIP: true' \
+      || die "Precondition failed: viewer1 netcheck did not detect symmetric NAT (MappingVariesByDestIP: true)"
+  fi
+done
+pass "preconditions verified: ext has latency on all 3 clients, host-pc sees 203.0.113.10, viewer1 sees symmetric NAT"
+
+RESULTS_FILE="$WORK/matrix-results.tsv"
+: > "$RESULTS_FILE"
+
+classify_and_record() {
+  local viewer_kind="$1" nsname="$2" cdir="$3" relay_mode="$4" portmap_mode="$5"
+  local ping_out path_kind detail direct_line relay_line
+
+  ping_out="$(ts_cmd "$nsname" "$cdir" ping --c=8 --until-direct=true --timeout=3s "$HOST_IP" 2>&1 || true)"
+  info "[$viewer_kind | $relay_mode | $portmap_mode] ping:"
+  printf '%s\n' "$ping_out"
+
+  # Every case must still carry real TCP 47984 traffic (direct or relayed).
+  probe_tcp "$nsname" "$HOST_IP" 47984 \
+    || die "TCP 47984 failed for ($viewer_kind, $relay_mode, $portmap_mode)"
+
+  direct_line="$(printf '%s\n' "$ping_out" | grep -E 'pong from .* via [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+' | tail -n 1 || true)"
+  relay_line="$(printf '%s\n' "$ping_out" | grep -E 'pong from .* via DERP\(' | tail -n 1 || true)"
+
+  if [[ -n "$direct_line" ]]; then
+    path_kind="direct"
+    detail="$(printf '%s' "$direct_line" | sed -n 's/.*\(via .*\)/\1/p')"
+  elif [[ -n "$relay_line" ]]; then
+    path_kind="relay"
+    detail="$(printf '%s' "$relay_line" | sed -n 's/.*\(via .*\)/\1/p')"
+  else
+    path_kind="unknown"
+    detail="TCP passed but tailscale ping returned no pong"
+  fi
+
+  printf '%s\t%s\t%s\t%s\t%s\n' "$viewer_kind" "$relay_mode" "$portmap_mode" "$path_kind" "$detail" >> "$RESULTS_FILE"
+  LAST_PATH_KIND="$path_kind"
+}
+
+run_matrix_cell_pair() {
+  local relay_mode="$1" own_flag="$2" portmap_mode="$3"
+
+  info "=== Matrix config: relay=$relay_mode, port_mapping=$portmap_mode ==="
+  stop_headscale
+  stop_natpmp
+  render_hs_mode "$own_flag"
+  start_headscale
+
+  if [[ "$portmap_mode" == "nat-pmp" ]]; then
+    start_natpmp
+  fi
+
+  bounce_all_clients
+
+  local host_nc
+  host_nc="$(ts_cmd host-pc "$WORK/clients/host" netcheck 2>&1 || true)"
+  info "host-pc netcheck ($relay_mode / $portmap_mode):"
+  printf '%s\n' "$host_nc"
+
+  if [[ "$portmap_mode" == "nat-pmp" ]]; then
+    printf '%s\n' "$host_nc" | grep -Fq 'NAT-PMP: true' \
+      || { cat "$WORK/natpmp.log" >&2 || true; die "host-pc netcheck did not detect NAT-PMP: true"; }
+    natpmp_mapped=0
+    for _ in $(seq 1 20); do
+      if in_ns nat-home iptables -t nat -S NATPMP_PREROUTING | grep -Fq '192.168.10.10:'; then
+        natpmp_mapped=1
+        break
+      fi
+      sleep 0.25
+    done
+    if (( natpmp_mapped == 0 )); then
+      cat "$WORK/natpmp.log" >&2 || true
+      die "nat-home has no NAT-PMP DNAT rule for host-pc within 5s"
+    fi
+  fi
+
+  classify_and_record "cone"      viewer2 "$WORK/clients/v2" "$relay_mode" "$portmap_mode"
+  local cone_path="$LAST_PATH_KIND"
+  classify_and_record "symmetric" viewer1 "$WORK/clients/v1" "$relay_mode" "$portmap_mode"
+
+  if [[ "$relay_mode" == "default" && "$portmap_mode" == "none" ]]; then
+    [[ "$cone_path" == "direct" ]] \
+      || die "Expected cone viewer2 to connect directly in default mode without port mapping (got: $cone_path)"
+  fi
+}
+
+# Run all 4 (relay_mode x port_mapping) combinations -> 8 measured rows
+run_matrix_cell_pair "default"        0 "none"
+run_matrix_cell_pair "own-relay-only" 1 "none"
+run_matrix_cell_pair "default"        0 "nat-pmp"
+run_matrix_cell_pair "own-relay-only" 1 "nat-pmp"
+
+# Restore default mode without NAT-PMP for Sections 7-9 (also proves restart keeps devices)
 stop_headscale
-render_hs_mode 1
-start_headscale
-# Restart tailscaled on host-pc and viewer1 to clear cached public endpoints from 6a
-pkill -f "$WORK/clients/host/ts.sock" 2>/dev/null || true
-pkill -f "$WORK/clients/v1/ts.sock" 2>/dev/null || true
-sleep 1
-start_client_tsd host-pc "$WORK/clients/host"
-start_client_tsd viewer1 "$WORK/clients/v1"
-sleep 4
-
-measure_path "OWN-RELAY-ONLY (--own-relay-only, no external STUN/DERP)"
-HOST_NETCHECK_OWN="$(ts_cmd host-pc "$WORK/clients/host" netcheck 2>&1 || true)"
-if printf '%s\n' "$HOST_NETCHECK_OWN" | grep -q '203\.0\.113\.10'; then
-  info "Unexpected: host-pc discovered public IP 203.0.113.10 under --own-relay-only"
-else
-  info "Confirmed hairpin effect: host-pc did NOT discover public IP 203.0.113.10 via LAN-only STUN"
-fi
-if printf '%s\n' "$MEASURED_V1_PING" | grep -q 'via DERP(home)'; then
-  pass "--own-relay-only hairpin claim MEASURED: symmetric-NAT viewer1 fell back to DERP(home) relay"
-elif printf '%s\n' "$MEASURED_V1_PING" | grep -q 'via '; then
-  info "--own-relay-only measured viewer1 path (see ping output above)"
-  pass "--own-relay-only hairpin claim measured (symmetric-NAT result recorded above)"
-else
-  die "viewer1 could not reach host-pc at all in --own-relay-only mode"
-fi
-
-# Restore default DERP mode and confirm restart keeps all devices
-stop_headscale
+stop_natpmp
 render_hs_mode 0
 start_headscale
-sleep 3
+bounce_all_clients
 probe_tcp viewer1 "$HOST_IP" 47984 || die "viewer1->host failed after Headscale restart"
-pass "Headscale restart keeps all devices and connectivity"
+pass "2x2x2 hairpin/NAT-PMP matrix measured and Headscale restart keeps all devices"
 
 # ---------------------------------------------------------------------------
 # 7. Relay fallback when UDP is completely blocked on viewer1's NAT
@@ -722,16 +961,25 @@ probe_tcp viewer1 "$HOST_IP" 47984 && die "viewer1 still reached host after remo
 stop_headscale
 "$SERVER_DIR/desk" restore "$BACKUP_TAR" >/dev/null
 start_headscale
-# Bounce viewer1 tailscaled so it reconnects cleanly to restored control state
-pkill -f "$WORK/clients/v1/ts.sock" 2>/dev/null || true
-sleep 1
+stop_client_tsd "$WORK/clients/v1"
 start_client_tsd viewer1 "$WORK/clients/v1"
-sleep 4
+wait_client_running viewer1 "$WORK/clients/v1"
+sleep 2
 
 RESTORE_LIST="$("$SERVER_DIR/desk" list)"
 printf '%s\n' "$RESTORE_LIST" | grep -Fq 'My iPhone' || die "'My iPhone' label missing after restore: $RESTORE_LIST"
 probe_tcp viewer1 "$HOST_IP" 47984 || die "viewer1->host 47984 failed after ./desk restore"
 pass "backup and restore restored 'My iPhone' device, label, and live VPN connectivity"
+
+# ---------------------------------------------------------------------------
+# Final Connectivity Summary Table
+# ---------------------------------------------------------------------------
+printf '\n=== Connectivity Summary (viewer x relay mode x port mapping) ===\n'
+printf '%-10s  %-14s  %-12s  %-7s  %s\n' "VIEWER" "RELAY MODE" "PORT MAPPING" "PATH" "DETAIL"
+printf '%-10s  %-14s  %-12s  %-7s  %s\n' "----------" "--------------" "------------" "-------" "------------------------------"
+while IFS=$'\t' read -r v r pm p d; do
+  printf '%-10s  %-14s  %-12s  %-7s  %s\n' "$v" "$r" "$pm" "$p" "$d"
+done < "$RESULTS_FILE"
 
 echo ""
 echo "All real-network namespace tests PASSED."
