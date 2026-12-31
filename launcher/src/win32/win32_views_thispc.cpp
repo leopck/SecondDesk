@@ -357,9 +357,9 @@ void ThisPcView::paintAway(HDC dc, const Layout& l) {
         const wchar_t* note =
             summary.address.empty()
                 ? L"You can join your home server here when Tailscale is installed and signed out."
-                : L"This PC has joined a private network. Only devices on that network can reach it, and nothing on this "
-                  L"PC is open to the internet. The picture, sound and input are encrypted between your devices. To "
-                  L"leave, sign out in Tailscale.";
+                : L"This PC has joined your private network. Your own devices on it can connect from anywhere, and you "
+                  L"do not have to open a port for this PC on your router. Everything between your devices is encrypted. "
+                  L"To leave, sign out in Tailscale.";
         drawWrappedTextInRect(dc, note, RECT{left, S(258), right, S(340)}, pal.textMuted, small, true);
         if (!awayError_.empty()) {
             drawTextLine(dc, awayError_, RECT{left, S(358), right, S(384)}, pal.danger,

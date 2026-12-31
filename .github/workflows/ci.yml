@@ -302,7 +302,7 @@ jobs:
       - name: Install a small Linux for the test server
         uses: Vampire/setup-wsl@v7
         with:
-          distribution: Debian
+          distribution: Debian-13
           wsl-version: 1
           additional-packages: ca-certificates curl openssl
 

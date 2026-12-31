@@ -1,0 +1,95 @@
+# Rendered by setup.sh from config.yaml.tmpl for Headscale v0.29.9.
+# Re-run ./setup.sh to change domain, email, or relay settings safely.
+
+server_url: https://__DOMAIN__
+
+# Container listens on unprivileged port 8443; compose.yaml maps host TCP 443 -> 8443.
+# Let's Encrypt TLS-ALPN-01 validates on external port 443 so port 80 is not needed.
+listen_addr: 0.0.0.0:8443
+
+# Admin, metrics, and gRPC stay on loopback only and are never published.
+metrics_listen_addr: 127.0.0.1:9090
+grpc_listen_addr: 127.0.0.1:50443
+grpc_allow_insecure: false
+
+# No reverse proxy sits in front of Headscale by default.
+trusted_proxies: []
+
+noise:
+  private_key_path: /var/lib/headscale/noise_private.key
+
+prefixes:
+  v4: 100.64.0.0/10
+  v6: fd7a:115c:a1e0::/48
+  allocation: sequential
+
+derp:
+  server:
+    enabled: true
+    region_id: 999
+    region_code: "home"
+    region_name: "SecondDesk Home Relay"
+    # Only allow devices registered on this server to use the relay.
+    verify_clients: true
+    stun_listen_addr: "0.0.0.0:3478"
+    private_key_path: /var/lib/headscale/derp_server_private.key
+    automatically_add_embedded_derp_region: true
+    # Leave ipv4/ipv6 unset so clients resolve __DOMAIN__ via DNS (supports dynamic IP).
+__DERP_PUBLIC_BLOCK__
+
+disable_check_updates: true
+
+node:
+  # Viewer devices (phones and laptops, owned by user "viewer") expire after 180 days.
+  # Tagged host PCs (tag:host) are exempt from expiry and never drop off.
+  expiry: 180d
+  ephemeral:
+    inactivity_timeout: 30m
+
+database:
+  type: sqlite
+  sqlite:
+    path: /var/lib/headscale/db.sqlite
+    write_ahead_log: true
+    wal_autocheckpoint: 1000
+
+# Automatic TLS certificates from Let's Encrypt over TCP 443 (TLS-ALPN-01).
+# Port 80 is never opened.
+acme_url: __ACME_URL__
+acme_email: "__EMAIL__"
+tls_letsencrypt_hostname: "__DOMAIN__"
+tls_letsencrypt_cache_dir: /var/lib/headscale/cache
+tls_letsencrypt_challenge_type: TLS-ALPN-01
+
+log:
+  level: info
+  format: text
+
+policy:
+  mode: file
+  path: /etc/headscale/policy.hujson
+
+dns:
+  magic_dns: true
+  # Reserved .internal domain never collides with your public server domain.
+  base_domain: seconddesk.internal
+  # Keep each device's normal Wi-Fi or mobile DNS servers.
+  override_local_dns: false
+  nameservers:
+    global: []
+    split: {}
+  search_domains: []
+  extra_records: []
+
+unix_socket: /var/run/headscale/headscale.sock
+unix_socket_permission: "0770"
+
+# Keep logs, file transfers, and auto-updates local.
+logtail:
+  enabled: false
+
+taildrop:
+  enabled: false
+
+auto_update:
+  enabled: false

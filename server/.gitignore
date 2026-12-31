@@ -1,0 +1,9 @@
+# Generated runtime configuration, secrets, database, and backups.
+# Never commit these files.
+.env
+config/
+data/
+backups/
+*.tar.gz
+*.tar.gz.sha256
+.restore-prev-*

@@ -1,0 +1,40 @@
+{
+  // Only the server admin may assign tag:host to PCs that share their screen.
+  // Phones and laptops belong to user "viewer" (untagged) so their keys expire
+  // automatically after 180 days, while tagged host PCs never expire.
+  "tagOwners": {
+    "tag:host": ["admin@"]
+  },
+
+  // Default deny: all traffic is blocked unless matched by a grant below.
+  //
+  // Allowed traffic: viewer devices -> host PCs on Sunshine streaming ports only
+  // (verified against Sunshine base port 47989 in src/nvhttp.h, src/rtsp.h,
+  // src/stream.h, and src/confighttp.h):
+  //   TCP 47984 : GameStream HTTPS and encrypted bulk channel (clipboard/files/print/mic)
+  //   TCP 47989 : GameStream HTTP (serverinfo and pairing)
+  //   TCP 48010 : RTSP stream setup
+  //   UDP 47998 : Video stream
+  //   UDP 47999 : ENet control stream
+  //   UDP 48000 : Audio stream
+  //
+  // Blocked by default:
+  //   - Sunshine Web UI / admin page (TCP 47990) is never reachable over the VPN.
+  //   - SSH (TCP 22), SMB (TCP 445), RDP (TCP 3389), and all other ports are blocked.
+  //   - Viewers cannot reach other viewers.
+  //   - Host PCs cannot start connections to viewers, other hosts, or anything else.
+  "grants": [
+    {
+      "src": ["viewer@"],
+      "dst": ["tag:host"],
+      "ip": [
+        "tcp:47984",
+        "tcp:47989",
+        "tcp:48010",
+        "udp:47998",
+        "udp:47999",
+        "udp:48000"
+      ]
+    }
+  ]
+}

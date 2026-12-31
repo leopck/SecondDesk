@@ -1,0 +1,704 @@
+#!/usr/bin/env bash
+# Manage devices, backups, updates, and health checks for the SecondDesk home server.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SERVER_DIR="${SECONDDESK_SERVER_DIR:-$SCRIPT_DIR}"
+COMPOSE_FILE="$SERVER_DIR/compose.yaml"
+ENV_FILE="$SERVER_DIR/.env"
+PINNED_VERSION="v0.29.9"
+EXPIRY_WARN_DAYS=14
+
+die() { printf 'Error: %s\n' "$1" >&2; exit 1; }
+warn() { printf 'Warning: %s\n' "$1" >&2; }
+info() { printf '%s\n' "$1"; }
+
+usage() {
+  cat <<'EOF'
+Usage: ./desk <command> [args]
+
+Commands:
+  add <phone|laptop|pc> "<name>"   Create a one-time key (1 hour, single use) for a device
+  list                             List devices, roles, IPs, and key expiry dates
+  remove <name-or-id>              Remove a device from the VPN immediately
+  backup [file.tar.gz]             Save keys, database, and config to a mode-0600 archive
+  restore <file.tar.gz>            Restore from a backup archive with automatic rollback on error
+  update [--apply]                 Show update steps, or apply a pinned compose.yaml update
+  check                            Run health, config, policy, permission, and expiry checks
+  help                             Show this help text
+EOF
+}
+
+is_direct_mode() {
+  [[ -n "${DESK_HEADSCALE_BIN:-}" ]]
+}
+
+dc() {
+  local args=(-f "$COMPOSE_FILE")
+  [[ -f "$ENV_FILE" ]] && args+=(--env-file "$ENV_FILE")
+  docker compose "${args[@]}" "$@"
+}
+
+hs() {
+  if is_direct_mode; then
+    [[ -n "${DESK_CONFIG_PATH:-}" ]] || die "DESK_CONFIG_PATH must be set with DESK_HEADSCALE_BIN."
+    "$DESK_HEADSCALE_BIN" -c "$DESK_CONFIG_PATH" "$@"
+  else
+    dc exec -T headscale headscale "$@"
+  fi
+}
+
+get_server_url() {
+  local cfg=""
+  if is_direct_mode && [[ -n "${DESK_CONFIG_PATH:-}" ]]; then
+    cfg="$DESK_CONFIG_PATH"
+  elif [[ -f "$SERVER_DIR/config/config.yaml" ]]; then
+    cfg="$SERVER_DIR/config/config.yaml"
+  fi
+  if [[ -n "$cfg" && -f "$cfg" ]]; then
+    awk -F'server_url:[[:space:]]*' '/^server_url:/ {print $2; exit}' "$cfg" | tr -d '"\r '
+  elif [[ -f "$ENV_FILE" ]]; then
+    local d
+    d="$(awk -F= '/^SECONDDESK_DOMAIN=/ {print $2; exit}' "$ENV_FILE")"
+    [[ -n "$d" ]] && printf 'https://%s' "$d"
+  fi
+}
+
+json_tool() {
+  if command -v python3 >/dev/null 2>&1; then
+    printf 'python3'
+  elif command -v jq >/dev/null 2>&1; then
+    printf 'jq'
+  else
+    die "Either python3 or jq is required to parse Headscale JSON output."
+  fi
+}
+
+ensure_user_id() {
+  local uname="$1" users_json uid=""
+  users_json="$(hs users list -o json)"
+  if [[ "$(json_tool)" == "python3" ]]; then
+    uid="$(printf '%s' "$users_json" | python3 -c '
+import json, sys
+target = sys.argv[1]
+data = json.load(sys.stdin) or []
+for u in data:
+    if u.get("name") == target:
+        print(u.get("id", ""))
+        break
+' "$uname")"
+  else
+    uid="$(printf '%s' "$users_json" | jq -r --arg u "$uname" '.[] | select(.name == $u) | .id' | head -n 1)"
+  fi
+
+  if [[ -z "$uid" ]]; then
+    hs users create "$uname" >/dev/null
+    users_json="$(hs users list -o json)"
+    if [[ "$(json_tool)" == "python3" ]]; then
+      uid="$(printf '%s' "$users_json" | python3 -c '
+import json, sys
+target = sys.argv[1]
+data = json.load(sys.stdin) or []
+for u in data:
+    if u.get("name") == target:
+        print(u.get("id", ""))
+        break
+' "$uname")"
+    else
+      uid="$(printf '%s' "$users_json" | jq -r --arg u "$uname" '.[] | select(.name == $u) | .id' | head -n 1)"
+    fi
+  fi
+  [[ -n "$uid" ]] || die "Could not find or create Headscale user '$uname'."
+  printf '%s' "$uid"
+}
+
+cmd_add() {
+  [[ $# -eq 2 ]] || die "Usage: ./desk add <phone|laptop|pc> \"<Device Name>\""
+  local kind="$1" label="$2" server_url key_json key_val viewer_id
+  case "$kind" in
+    phone|laptop|pc) ;;
+    *) die "Unknown device kind '$kind'. Use: phone, laptop, or pc." ;;
+  esac
+
+  if [[ -z "$label" || "${#label}" -gt 63 ]]; then
+    die "Device name must be 1 to 63 characters."
+  fi
+  if [[ "$label" =~ [[:cntrl:]] ]]; then
+    die "Device name must not contain control characters."
+  fi
+
+  server_url="$(get_server_url)"
+  [[ -n "$server_url" ]] || die "Server is not configured yet. Run ./setup.sh first."
+
+  # Ensure both core users exist before issuing keys.
+  ensure_user_id "admin" >/dev/null
+  viewer_id="$(ensure_user_id "viewer")"
+
+  # Never pass or log the generated key on any command line or log file.
+  if [[ "$kind" == "pc" ]]; then
+    key_json="$(hs preauthkeys create --tags tag:host --expiration 1h -o json)"
+  else
+    key_json="$(hs preauthkeys create --user "$viewer_id" --expiration 1h -o json)"
+  fi
+
+  if [[ "$(json_tool)" == "python3" ]]; then
+    key_val="$(printf '%s' "$key_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("key",""))')"
+  else
+    key_val="$(printf '%s' "$key_json" | jq -r '.key // empty')"
+  fi
+  [[ -n "$key_val" ]] || die "Headscale did not return a pre-auth key."
+
+  printf '\n'
+  if [[ "$kind" == "pc" ]]; then
+    printf 'Device kind:    pc (host, tag:host; login does not expire)\n'
+  else
+    printf 'Device kind:    %s (viewer; login expires after 180 days)\n' "$kind"
+  fi
+  printf 'Device label:   %s\n' "$label"
+  printf '\n'
+  printf 'Copy these two values:\n'
+  printf '  Server address: %s\n' "$server_url"
+  printf '  One-time key:   %s\n' "$key_val"
+  printf '\n'
+  printf 'This key works once and expires in 1 hour.\n'
+
+  case "$kind" in
+    phone)
+      cat <<'EOF'
+
+On your phone or tablet (official Tailscale app):
+  1. Tap the account icon (top-right) -> Log in -> top-right menu.
+     - iPhone/iPad: tap "Use a custom coordination server".
+     - Android:     tap "Use an alternate server".
+  2. Paste the Server address above.
+  3. Open the top-right menu again, tap "Use an auth key", and paste the One-time key.
+  (The official Tailscale app cannot scan a QR code for a custom server + auth key.)
+EOF
+      ;;
+    laptop)
+      cat <<'EOF'
+
+On your laptop:
+  - Windows: open SecondDesk -> Computers -> "Use away from home", and paste both values.
+  - Linux / macOS: save the key to a mode-0600 temp file and run:
+      tailscale up --login-server=<Server address> --auth-key=file:<key-file> \
+        --accept-dns=true --accept-routes=false --timeout=30s
+EOF
+      ;;
+    pc)
+      cat <<'EOF'
+
+On the PC that shares its screen:
+  - Windows: open SecondDesk -> "Use away from home", and paste both values.
+  - Linux: save the key to a mode-0600 temp file and run:
+      tailscale up --login-server=<Server address> --auth-key=file:<key-file> \
+        --accept-dns=true --accept-routes=false --timeout=30s
+EOF
+      ;;
+  esac
+}
+
+format_nodes_python() {
+  python3 - "$EXPIRY_WARN_DAYS" <<'PY'
+import datetime, json, sys
+
+warn_days = int(sys.argv[1])
+nodes = json.load(sys.stdin) or []
+if not nodes:
+    print("No devices registered yet. Add one with: ./desk add pc \"Home PC\"")
+    sys.exit(0)
+
+now = datetime.datetime.now(datetime.timezone.utc)
+rows = []
+warnings = []
+
+for n in nodes:
+    nid = str(n.get("id", ""))
+    name = n.get("given_name") or n.get("name") or "(unnamed)"
+    tags = n.get("tags") or []
+    user_name = (n.get("user") or {}).get("name") or ""
+    if "tag:host" in tags:
+        role = "pc (host)"
+    elif user_name == "viewer":
+        role = "viewer"
+    elif tags:
+        role = ",".join(tags)
+    else:
+        role = user_name or "-"
+
+    ips = n.get("ip_addresses") or []
+    ipv4 = next((ip for ip in ips if "." in ip), ips[0] if ips else "-")
+    online = "online" if n.get("online") else "offline"
+
+    exp_obj = n.get("expiry")
+    if not exp_obj or not exp_obj.get("seconds"):
+        exp_str = "never"
+    else:
+        exp_dt = datetime.datetime.fromtimestamp(int(exp_obj["seconds"]), tz=datetime.timezone.utc)
+        delta_days = int((exp_dt - now).total_seconds() // 86400)
+        date_s = exp_dt.strftime("%Y-%m-%d")
+        if exp_dt <= now:
+            exp_str = f"EXPIRED ({date_s})"
+            warnings.append(
+                f"WARNING: '{name}' (ID {nid}) key EXPIRED on {date_s}. "
+                f"Renew it with: ./desk add phone \"{name}\"  (or laptop)"
+            )
+        elif delta_days <= warn_days:
+            exp_str = f"{date_s} (in {delta_days}d - SOON)"
+            warnings.append(
+                f"WARNING: '{name}' (ID {nid}) expires in {delta_days} day(s) on {date_s}. "
+                f"Renew it with: ./desk add phone \"{name}\"  (or laptop)"
+            )
+        else:
+            exp_str = f"{date_s} (in {delta_days}d)"
+
+    rows.append((nid, name, role, ipv4, online, exp_str))
+
+headers = ("ID", "NAME", "ROLE", "TAILNET IP", "STATUS", "KEY EXPIRES")
+widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
+fmt = "  ".join(f"{{:<{w}}}" for w in widths)
+print(fmt.format(*headers))
+print(fmt.format(*("-" * w for w in widths)))
+for r in rows:
+    print(fmt.format(*r))
+
+if warnings:
+    print("")
+    for w in warnings:
+        print(w)
+PY
+}
+
+format_nodes_jq() {
+  local now_s warn_s
+  now_s="$(date -u +%s)"
+  warn_s=$(( EXPIRY_WARN_DAYS * 86400 ))
+  jq -r --argjson now "$now_s" --argjson warn "$warn_s" '
+    if length == 0 then
+      "No devices registered yet. Add one with: ./desk add pc \"Home PC\""
+    else
+      (["ID","NAME","ROLE","TAILNET IP","STATUS","KEY EXPIRES"] | @tsv),
+      (.[] | [
+        (.id | tostring),
+        (.given_name // .name // "(unnamed)"),
+        (if ((.tags // []) | index("tag:host")) then "pc (host)" elif (.user.name // "") == "viewer" then "viewer" else (.user.name // "-") end),
+        ((.ip_addresses // []) | map(select(contains("."))) | .[0] // "-"),
+        (if .online then "online" else "offline" end),
+        (if (.expiry.seconds // 0) == 0 then "never"
+         elif .expiry.seconds <= $now then "EXPIRED (" + (.expiry.seconds | strftime("%Y-%m-%d")) + ")"
+         elif (.expiry.seconds - $now) <= $warn then (.expiry.seconds | strftime("%Y-%m-%d")) + " (in " + (((.expiry.seconds - $now) / 86400) | floor | tostring) + "d - SOON)"
+         else (.expiry.seconds | strftime("%Y-%m-%d")) + " (in " + (((.expiry.seconds - $now) / 86400) | floor | tostring) + "d)" end)
+      ] | @tsv),
+      (
+        [ .[] | select((.expiry.seconds // 0) > 0 and (.expiry.seconds - $now) <= $warn) |
+          "WARNING: \u0027" + (.given_name // .name) + "\u0027 (ID " + (.id|tostring) + ") " +
+          (if .expiry.seconds <= $now then "key EXPIRED" else "expires in " + (((.expiry.seconds - $now) / 86400) | floor | tostring) + " day(s)" end) +
+          " on " + (.expiry.seconds | strftime("%Y-%m-%d")) + ". Renew it with: ./desk add phone \"" + (.given_name // .name) + "\" (or laptop)"
+        ] | if length > 0 then "", .[] else empty end
+      )
+    end
+  '
+}
+
+cmd_list() {
+  local nodes_json
+  nodes_json="$(hs nodes list -o json)"
+  if [[ "$(json_tool)" == "python3" ]]; then
+    printf '%s' "$nodes_json" | format_nodes_python
+  else
+    printf '%s' "$nodes_json" | format_nodes_jq
+  fi
+}
+
+cmd_remove() {
+  [[ $# -eq 1 ]] || die "Usage: ./desk remove <device-name-or-id>"
+  local target="$1" nodes_json matches count node_id node_name
+
+  nodes_json="$(hs nodes list -o json)"
+  if [[ "$(json_tool)" == "python3" ]]; then
+    matches="$(printf '%s' "$nodes_json" | python3 -c '
+import json, sys
+q = sys.argv[1]
+nodes = json.load(sys.stdin) or []
+out = []
+for n in nodes:
+    nid = str(n.get("id", ""))
+    gn = n.get("given_name") or ""
+    nm = n.get("name") or ""
+    if q == nid or q == gn or q == nm:
+        out.append(f"{nid}\t{gn or nm}")
+print("\n".join(out))
+' "$target")"
+  else
+    matches="$(printf '%s' "$nodes_json" | jq -r --arg q "$target" '
+      .[] | select((.id | tostring) == $q or (.given_name // "") == $q or (.name // "") == $q)
+      | "\(.id)\t\(.given_name // .name)"
+    ')"
+  fi
+
+  if [[ -z "$matches" ]]; then
+    die "No device named or numbered '$target' found. Run './desk list' to see devices."
+  fi
+
+  count="$(printf '%s\n' "$matches" | wc -l | tr -d ' ')"
+  if (( count > 1 )); then
+    warn "More than one device matches '$target':"
+    printf '%s\n' "$matches" >&2
+    die "Pass the numeric ID instead, for example: ./desk remove $(printf '%s\n' "$matches" | head -n 1 | cut -f1)"
+  fi
+
+  node_id="$(printf '%s' "$matches" | cut -f1)"
+  node_name="$(printf '%s' "$matches" | cut -f2)"
+
+  hs nodes delete --identifier "$node_id" --force
+  info "Removed '$node_name' (ID $node_id) from the VPN immediately."
+  info "If this device was lost or stolen, also unpair it in Sunshine on your PC:"
+  info "  Open https://127.0.0.1:47990 -> PIN -> Unpair."
+}
+
+cmd_backup() {
+  local ts out_file was_running=0
+  ts="$(date -u +%Y%m%d-%H%M%SZ)"
+  out_file="${1:-$SERVER_DIR/backups/seconddesk-backup-${ts}.tar.gz}"
+  mkdir -p "$(dirname "$out_file")"
+
+  [[ -d "$SERVER_DIR/config" && -d "$SERVER_DIR/data" ]] \
+    || die "No config/ or data/ directory found in $SERVER_DIR. Run ./setup.sh first."
+
+  if ! is_direct_mode; then
+    if [[ -n "$(dc ps -q headscale 2>/dev/null || true)" ]]; then
+      was_running=1
+      info "Pausing Headscale briefly so SQLite flushes cleanly..."
+      dc stop headscale >/dev/null
+    fi
+  fi
+
+  restart_after_backup() {
+    if (( was_running == 1 )); then
+      dc start headscale >/dev/null || warn "Failed to restart Headscale after backup."
+    fi
+  }
+  trap restart_after_backup RETURN
+
+  local items=(config data)
+  [[ -f "$ENV_FILE" ]] && items+=(.env)
+
+  (
+    umask 077
+    tar -C "$SERVER_DIR" \
+      --exclude='*.sock' \
+      -czf "$out_file" "${items[@]}"
+  )
+  chmod 600 "$out_file"
+
+  restart_after_backup
+  trap - RETURN
+
+  local sha=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha="$(sha256sum "$out_file" | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    sha="$(shasum -a 256 "$out_file" | awk '{print $1}')"
+  fi
+
+  info "Backup saved: $out_file (mode 0600)"
+  [[ -n "$sha" ]] && info "SHA-256:      $sha"
+  info "Store this file safely offline. It contains private keys and your device list."
+}
+
+validate_backup_archive() {
+  local archive="$1" members
+  [[ -f "$archive" && -r "$archive" ]] || die "Backup file not found or not readable: $archive"
+  members="$(tar -tzf "$archive")" || die "Invalid or corrupted tar.gz archive: $archive"
+
+  # Reject absolute paths and path traversal entries before extracting.
+  if printf '%s\n' "$members" | grep -Eq '(^/|^\.\./|/\.\./|/\.\.$|^\.\.$)'; then
+    die "Refusing to extract archive with unsafe paths: $archive"
+  fi
+  printf '%s\n' "$members" | grep -Eq '^(./)?config/config\.yaml$' \
+    || die "Archive is missing config/config.yaml: $archive"
+  printf '%s\n' "$members" | grep -Eq '^(./)?data/db\.sqlite$' \
+    || die "Archive is missing data/db.sqlite: $archive"
+}
+
+cmd_restore() {
+  [[ $# -eq 1 ]] || die "Usage: ./desk restore <backup.tar.gz>"
+  local archive="$1" rollback_dir="" was_running=0
+  validate_backup_archive "$archive"
+
+  if ! is_direct_mode; then
+    if [[ -n "$(dc ps -q headscale 2>/dev/null || true)" ]]; then
+      was_running=1
+      info "Stopping Headscale for restore..."
+      dc stop headscale >/dev/null
+    fi
+  fi
+
+  rollback_dir="$SERVER_DIR/.restore-prev-$(date -u +%Y%m%d%H%M%S)"
+  mkdir -p "$rollback_dir"
+  chmod 700 "$rollback_dir"
+
+  [[ -d "$SERVER_DIR/config" ]] && mv "$SERVER_DIR/config" "$rollback_dir/config"
+  [[ -d "$SERVER_DIR/data" ]] && mv "$SERVER_DIR/data" "$rollback_dir/data"
+  [[ -f "$ENV_FILE" ]] && cp -p "$ENV_FILE" "$rollback_dir/.env"
+
+  rollback_restore() {
+    warn "Restore failed; rolling back to previous server state..."
+    rm -rf "$SERVER_DIR/config" "$SERVER_DIR/data"
+    [[ -d "$rollback_dir/config" ]] && mv "$rollback_dir/config" "$SERVER_DIR/config"
+    [[ -d "$rollback_dir/data" ]] && mv "$rollback_dir/data" "$SERVER_DIR/data"
+    [[ -f "$rollback_dir/.env" ]] && mv "$rollback_dir/.env" "$ENV_FILE"
+    rm -rf "$rollback_dir"
+    if ! is_direct_mode && (( was_running == 1 )); then
+      dc start headscale >/dev/null || true
+    fi
+  }
+
+  if ! ( umask 077 && tar -C "$SERVER_DIR" -xzf "$archive" ); then
+    rollback_restore
+    die "Extraction failed; previous state restored."
+  fi
+
+  chmod 750 "$SERVER_DIR/config" 2>/dev/null || true
+  chmod 700 "$SERVER_DIR/data" 2>/dev/null || true
+  [[ -d "$SERVER_DIR/data/cache" ]] && chmod 700 "$SERVER_DIR/data/cache"
+  local f
+  if [[ -d "$SERVER_DIR/data/cache" ]]; then
+    find "$SERVER_DIR/data/cache" -type f -exec chmod 600 {} +
+  fi
+  for f in "$SERVER_DIR/data/db.sqlite" "$SERVER_DIR/data/db.sqlite-wal" "$SERVER_DIR/data/db.sqlite-shm" \
+           "$SERVER_DIR/data/noise_private.key" "$SERVER_DIR/data/derp_server_private.key"; do
+    [[ -f "$f" ]] && chmod 600 "$f"
+  done
+  [[ -f "$ENV_FILE" ]] && chmod 600 "$ENV_FILE"
+
+  if (( $(id -u) == 0 )) && [[ -f "$ENV_FILE" ]]; then
+    local ruid rgid
+    ruid="$(awk -F= '/^HEADSCALE_UID=/ {print $2; exit}' "$ENV_FILE")"
+    rgid="$(awk -F= '/^HEADSCALE_GID=/ {print $2; exit}' "$ENV_FILE")"
+    if [[ -n "$ruid" && -n "$rgid" ]]; then
+      chown -R "${ruid}:${rgid}" "$SERVER_DIR/config" "$SERVER_DIR/data"
+    fi
+  fi
+
+  if ! is_direct_mode; then
+    if ! dc run --rm --no-deps headscale configtest >/dev/null 2>&1; then
+      rollback_restore
+      die "Restored config failed headscale configtest; previous state restored."
+    fi
+    dc up -d headscale >/dev/null
+    local ok=0
+    for _ in $(seq 1 30); do
+      if hs health >/dev/null 2>&1; then
+        ok=1
+        break
+      fi
+      sleep 1
+    done
+    if (( ok == 0 )); then
+      rollback_restore
+      die "Restored server failed health check; previous state restored."
+    fi
+  fi
+
+  rm -rf "$rollback_dir"
+  info "Restore completed."
+  if ! is_direct_mode || hs health >/dev/null 2>&1; then
+    cmd_list
+  fi
+}
+
+cmd_update() {
+  local apply=0
+  if [[ "${1:-}" == "--apply" ]]; then
+    apply=1
+  elif [[ -n "${1:-}" ]]; then
+    die "Usage: ./desk update [--apply]"
+  fi
+
+  [[ -f "$COMPOSE_FILE" ]] || die "Missing compose file: $COMPOSE_FILE"
+  local image_line
+  image_line="$(awk '/^[[:space:]]*image:/ {print $2; exit}' "$COMPOSE_FILE")"
+  info "Pinned image in compose.yaml: ${image_line:-unknown} (tested with Headscale $PINNED_VERSION)"
+  info ""
+  info "Note: the SecondDesk Windows launcher validates pre-auth keys against the"
+  info "hskey-auth-<12>-<64> format used by Headscale $PINNED_VERSION. Update SecondDesk"
+  info "and this server together when upgrading across Headscale minor/major versions."
+
+  if (( apply == 0 )); then
+    cat <<'EOF'
+
+How to update safely:
+  1. Update your SecondDesk repository copy (which updates the pinned digest in server/compose.yaml).
+  2. Run: ./desk update --apply
+     This backs up your database and keys first, pulls the pinned image, checks the config,
+     restarts the container, and runs ./desk check.
+EOF
+    return 0
+  fi
+
+  if [[ "$image_line" != *@sha256:* ]]; then
+    die "Refusing to update: image in compose.yaml is not pinned by @sha256 digest."
+  fi
+
+  info ""
+  info "Step 1/4: Creating safety backup before update..."
+  cmd_backup
+
+  info "Step 2/4: Pulling pinned image..."
+  dc pull headscale
+
+  info "Step 3/4: Checking config with new image..."
+  dc run --rm --no-deps headscale configtest
+
+  info "Step 4/4: Restarting container and running checks..."
+  dc up -d --remove-orphans headscale
+  local ok=0
+  for _ in $(seq 1 30); do
+    if hs health >/dev/null 2>&1; then
+      ok=1
+      break
+    fi
+    sleep 1
+  done
+  (( ok == 1 )) || die "Updated container failed health check. Roll back with ./desk restore <backup>."
+  cmd_check
+}
+
+file_mode() {
+  if stat -c '%a' "$1" >/dev/null 2>&1; then
+    stat -c '%a' "$1"
+  else
+    stat -f '%Lp' "$1"
+  fi
+}
+
+cmd_check() {
+  local fails=0 warns=0 server_url domain
+
+  info "=== SecondDesk Home Server Check ==="
+
+  if hs health >/dev/null 2>&1; then
+    info "[PASS] Headscale health check"
+  else
+    warn "[FAIL] Headscale is not healthy or not running"
+    fails=$((fails + 1))
+  fi
+
+  if is_direct_mode; then
+    if hs configtest >/dev/null 2>&1; then
+      info "[PASS] Headscale configtest"
+    else
+      warn "[FAIL] Headscale configtest failed"
+      fails=$((fails + 1))
+    fi
+  else
+    if dc run --rm --no-deps headscale configtest >/dev/null 2>&1; then
+      info "[PASS] Headscale configtest"
+    else
+      warn "[FAIL] Headscale configtest failed"
+      fails=$((fails + 1))
+    fi
+  fi
+
+  local policy_file="$SERVER_DIR/config/policy.hujson"
+  if is_direct_mode && [[ -n "${DESK_POLICY_PATH:-}" ]]; then
+    policy_file="$DESK_POLICY_PATH"
+  fi
+  if is_direct_mode; then
+    if hs policy check -f "$policy_file" >/dev/null 2>&1; then
+      info "[PASS] Policy check ($policy_file)"
+    else
+      warn "[FAIL] Policy check failed"
+      fails=$((fails + 1))
+    fi
+  else
+    if hs policy check -f /etc/headscale/policy.hujson >/dev/null 2>&1; then
+      info "[PASS] Policy check (/etc/headscale/policy.hujson)"
+    else
+      warn "[FAIL] Policy check failed"
+      fails=$((fails + 1))
+    fi
+  fi
+
+  # Secret file permissions check
+  local f mode bad_perms=0
+  for f in "$SERVER_DIR/data/db.sqlite" "$SERVER_DIR/data/noise_private.key" \
+           "$SERVER_DIR/data/derp_server_private.key" "$ENV_FILE"; do
+    if [[ -f "$f" ]]; then
+      mode="$(file_mode "$f")"
+      if [[ "$mode" != "600" ]]; then
+        warn "[WARN] $f has mode $mode (expected 600). Run: chmod 600 \"$f\""
+        bad_perms=1
+        warns=$((warns + 1))
+      fi
+    fi
+  done
+  if (( bad_perms == 0 )); then
+    info "[PASS] Secret file permissions (0600)"
+  fi
+
+  # Compose hardening & port exposure check
+  if [[ -f "$COMPOSE_FILE" ]]; then
+    if grep -Eq 'image:.*@sha256:[0-9a-f]{64}' "$COMPOSE_FILE" \
+        && grep -Eq 'read_only:[[:space:]]*true' "$COMPOSE_FILE" \
+        && grep -Eq 'no-new-privileges:true' "$COMPOSE_FILE" \
+        && ! grep -Eq '"(80|8080|9090|50443):' "$COMPOSE_FILE"; then
+      info "[PASS] Compose hardening and exposed ports (443/tcp, 3478/udp only)"
+    else
+      warn "[WARN] Review compose.yaml hardening (digest pin, read_only, no-new-privileges, ports)"
+      warns=$((warns + 1))
+    fi
+  fi
+
+  # TLS certificate expiry check (if openssl is available and server is HTTPS)
+  server_url="$(get_server_url)"
+  if [[ "$server_url" == https://* ]] && command -v openssl >/dev/null 2>&1; then
+    domain="${server_url#https://}"
+    domain="${domain%%/*}"
+    local host="${domain%%:*}" port="443"
+    [[ "$domain" == *:* ]] && port="${domain##*:}"
+    local end_date=""
+    if command -v timeout >/dev/null 2>&1; then
+      end_date="$(printf '' | timeout 5 openssl s_client -servername "$host" -connect "${host}:${port}" 2>/dev/null \
+        | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2 || true)"
+    else
+      end_date="$(printf '' | openssl s_client -servername "$host" -connect "${host}:${port}" 2>/dev/null \
+        | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2 || true)"
+    fi
+    if [[ -n "$end_date" ]]; then
+      info "[PASS] TLS certificate valid until: $end_date"
+    else
+      warn "[WARN] Could not verify live TLS certificate at ${host}:${port} (normal before DNS/port-forwarding is complete)"
+      warns=$((warns + 1))
+    fi
+  fi
+
+  # Device expiry check
+  local list_out
+  list_out="$(cmd_list 2>/dev/null || true)"
+  if printf '%s\n' "$list_out" | grep -q '^WARNING:'; then
+    warn "[WARN] One or more viewer devices expire within ${EXPIRY_WARN_DAYS} days (or already expired):"
+    printf '%s\n' "$list_out" | grep '^WARNING:' >&2
+    warns=$((warns + 1))
+  else
+    info "[PASS] No viewer devices expiring within ${EXPIRY_WARN_DAYS} days"
+  fi
+
+  info ""
+  info "Summary: $fails failure(s), $warns warning(s)."
+  (( fails == 0 ))
+}
+
+case "${1:-help}" in
+  add)     shift; cmd_add "$@" ;;
+  list)    shift; cmd_list "$@" ;;
+  remove)  shift; cmd_remove "$@" ;;
+  backup)  shift; cmd_backup "$@" ;;
+  restore) shift; cmd_restore "$@" ;;
+  update)  shift; cmd_update "$@" ;;
+  check)   shift; cmd_check "$@" ;;
+  help|-h|--help) usage ;;
+  *) die "Unknown command '$1'. Run './desk help' for usage." ;;
+esac

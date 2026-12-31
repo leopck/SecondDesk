@@ -36,7 +36,7 @@ function Assert-That {
 
 function Invoke-Server {
     param([string]$Command)
-    $output = wsl.exe -d Debian -u root -- bash -c "cd /opt/hs && $Command"
+    $output = wsl.exe -u root -- bash -c "cd /opt/hs && $Command"
     if ($LASTEXITCODE -ne 0) { throw "Server command failed: $Command`n$output" }
     return $output
 }
@@ -99,8 +99,8 @@ chmod +x headscale
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout server.key -out server.crt -subj /CN=$hostName -addext subjectAltName=DNS:$hostName 2>/dev/null
 echo '{"tagOwners":{"tag:host":[]}}' > policy.json
 "@
-$config.Replace("`r", '') | wsl.exe -d Debian -u root -- bash -c 'mkdir -p /opt/hs && cat > /opt/hs/config.yaml'
-$setup.Replace("`r", '') | wsl.exe -d Debian -u root -- bash -s
+$config.Replace("`r", '') | wsl.exe -u root -- bash -c 'mkdir -p /opt/hs && cat > /opt/hs/config.yaml'
+$setup.Replace("`r", '') | wsl.exe -u root -- bash -s
 if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the test server' }
 $certificate = Join-Path $WorkDir 'server.crt'
 Invoke-Server 'cat server.crt' | Set-Content -LiteralPath $certificate -Encoding ascii
@@ -110,7 +110,7 @@ Assert-That ($r.error -match 'did not answer') 'explains that the server is off'
 
 $serverLog = Join-Path $WorkDir 'headscale.log'
 Start-Process -FilePath wsl.exe -WindowStyle Hidden -RedirectStandardOutput $serverLog -RedirectStandardError "$serverLog.err" `
-    -ArgumentList '-d Debian -u root -- bash -c "cd /opt/hs && exec ./headscale serve -c config.yaml"'
+    -ArgumentList '-d Debian-13 -u root -- bash -c "cd /opt/hs && exec ./headscale serve -c config.yaml"'
 Import-Certificate -FilePath $certificate -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 $deadline = (Get-Date).AddSeconds(60)
 do {

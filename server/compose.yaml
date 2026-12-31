@@ -1,0 +1,45 @@
+# SecondDesk home server (Headscale v0.29.9 with embedded DERP relay).
+# Supports linux/amd64 and linux/arm64 via the pinned multi-arch OCI index digest.
+#
+# Exposed ports:
+#   - 443/tcp  : Control server, TLS-ALPN-01 certificates, and embedded DERP relay
+#   - 3478/udp : STUN address discovery
+# Metrics (9090) and gRPC (50443) stay on container loopback only and are never published.
+
+services:
+  headscale:
+    # Pinned to Headscale v0.29.9 multi-arch manifest list (amd64 + arm64).
+    # Verified against ghcr.io/juanfont/headscale:v0.29.9 and docker.io/headscale/headscale:v0.29.9.
+    image: ghcr.io/juanfont/headscale:v0.29.9@sha256:283bc78297214ae91da36c90ac0ee71c81a98afc2d47e0f4bd1eecde049ae1c8
+    container_name: seconddesk-headscale
+    restart: unless-stopped
+    user: "${HEADSCALE_UID:-10001}:${HEADSCALE_GID:-10001}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - serve
+    ports:
+      # Host port 443 forwards to container port 8443 so Headscale runs non-root
+      # with zero added Linux capabilities (no CAP_NET_BIND_SERVICE required).
+      - "443:8443/tcp"
+      - "3478:3478/udp"
+    volumes:
+      - ./config:/etc/headscale:ro
+      - ./data:/var/lib/headscale:rw
+    tmpfs:
+      - /var/run/headscale:rw,noexec,nosuid,size=16m,uid=${HEADSCALE_UID:-10001},gid=${HEADSCALE_GID:-10001},mode=0770
+      - /tmp:rw,noexec,nosuid,size=16m,uid=${HEADSCALE_UID:-10001},gid=${HEADSCALE_GID:-10001},mode=0700
+    healthcheck:
+      test: ["CMD", "headscale", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
