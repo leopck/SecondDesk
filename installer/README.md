@@ -91,7 +91,7 @@ The wizard asks for one role before the tasks page:
 Silent install example:
 
 ```bat
-SecondDesk-Setup-0.2.0-rc7.exe /VERYSILENT /NORESTART /ROLE=workstation
+SecondDesk-Setup-0.2.0-rc8.exe /VERYSILENT /NORESTART /ROLE=workstation
 ```
 
 `/ROLE` accepts `workstation`, `client`, or `host`. Without `/ROLE`, the

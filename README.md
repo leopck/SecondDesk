@@ -1,8 +1,16 @@
 # SecondDesk
 
-SecondDesk is a free Windows remote-desktop app for work and gaming. It puts
-the Sunshine host service and the Moonlight client behind one launcher and one
+SecondDesk is a free remote desktop for work and gaming. You reach your Windows
+PC from another PC, a phone, or a tablet, at home or away. On Windows it puts the
+Sunshine host service and the Moonlight client behind one launcher and one
 installer.
+
+| Device | Get it |
+|---|---|
+| Windows PC | [SecondDesk releases](https://github.com/leopck/SecondDesk/releases) |
+| Android phone or tablet | [App](https://github.com/leopck/moonlight-android/releases) and [guide](https://github.com/leopck/moonlight-android/blob/rebase/rc7/docs/INSTALL-ANDROID.md) |
+| iPhone or iPad | [App](https://github.com/leopck/moonlight-ios/releases) and [guide](https://github.com/leopck/moonlight-ios/blob/rebase/rc7/docs/INSTALL-IPHONE-IPAD.md) |
+| Your own server for access from outside | [Setup](server/README.md) |
 
 The clipboard, shared folder, print jobs, and microphone travel inside
 Sunshine's paired, encrypted HTTPS connection. They need no extra network ports.
@@ -55,13 +63,26 @@ On **Workstation** and **Host Only**, two extra options appear:
 Closing the SecondDesk window while connected asks nothing and keeps your
 remote session running.
 
+## Away from home
+
+Do not open Sunshine's ports on your router. Run the small
+[home server](server/README.md) instead: a private VPN that only your devices can
+join. It needs an always-on Linux machine, a domain name, and one open port
+(TCP 443). Then join each device once with a one-time key:
+
+- **Windows:** **This PC > Away from home** shows the address to use and joins
+  your server.
+- **Phone or tablet:** the official Tailscale app joins your server.
+
+The full steps are in [docs/AWAY-FROM-HOME.md](docs/AWAY-FROM-HOME.md).
+
 ## What you can do
 
 ### Clipboard
 
 Copy and paste text, HTML, rich text, images, and files both ways with the
 normal `Ctrl+C` and `Ctrl+V`. The clipboard is not compatible between RC6 and
-RC7, so update both PCs together.
+later versions, so update both PCs together.
 
 ### Displays
 
@@ -142,6 +163,9 @@ buffer (design values, not measured on hardware).
 - **A real session on one PC** with the launcher's own Work command: pairing
   with a PIN, the picture, a 20 MB file both ways through the shared folder, a
   print job, a clipboard change, and disconnecting.
+- Copying in other programs while clipboard sync runs.
+- Joining a real home server from the **Away from home** tab with the official
+  Tailscale app, including wrong and used keys.
 
 **Tested on Linux with the real client worker, real Sunshine server code, and
 real SecondDesk helpers together:**
@@ -153,9 +177,20 @@ real SecondDesk helpers together:**
 - Microphone byte stream.
 - Reconnecting after a dropped connection (each side tested separately).
 
+**Home server, tested with real Tailscale clients in a simulated network:**
+
+- Only the streaming ports are reachable. The Sunshine admin page, SSH, and other
+  devices are not.
+- From an ordinary network the connection is direct. From a strict mobile network
+  it goes through your own server, unless your home router allows NAT-PMP.
+- Removing a device, backup and restore, and restarting the server.
+
+**Phones and tablets:** each app's release page lists what was tested.
+
 **Not tested by anyone yet:**
 
 - Two real PCs over a real network.
+- Real phones and tablets, and a real home router with a real mobile network.
 - Real multi-monitor setups (rotation, mixed HDR).
 - End-to-end latency.
 - Windows mapping the shared folder as a drive through WebClient.
@@ -179,7 +214,7 @@ Lean checks small abstract models, not this C++ code.
   WinFsp) are separate third-party works that you download yourself.
 - **No OS single sign-on or smart cards**: SecondDesk uses paired certificates
   and PINs, not Kerberos SSO or smart-card redirection.
-- **RC6 and RC7 clipboard**: clipboard is not compatible between RC6 and RC7.
+- **RC6 clipboard**: the clipboard of RC6 is not compatible with later versions.
 
 ## Troubleshooting
 

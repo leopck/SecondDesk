@@ -20,7 +20,7 @@
 ; SecondDeskDriverManager in GPLv3 mere-aggregate mode.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.0-rc7"
+  #define MyAppVersion "0.2.0-rc8"
 #endif
 
 ; Default payload path is resolved against the script directory so compilation
