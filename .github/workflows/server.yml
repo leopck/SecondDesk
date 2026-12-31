@@ -96,13 +96,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # A process left behind must not hold the step open, and a hang must leave its
-          # log, so write to a file and end the test ourselves.
+          # Tailscale would change the name lookup of this machine through D-Bus, which cuts
+          # it off from GitHub. So the test gets its own view of the file system without
+          # D-Bus. The log goes to a file, because a process left behind would otherwise
+          # hold the step open.
           status=0
           # sudo drops most of the environment, so name what the test needs.
-          sudo timeout --kill-after=20 600 env "HEADSCALE_BIN=$HEADSCALE_BIN" "PEBBLE_BIN=$PEBBLE_BIN" \
+          # shellcheck disable=SC2024  # The log belongs to the runner user.
+          sudo timeout --kill-after=20 480 unshare --mount --propagation private \
+            env "HEADSCALE_BIN=$HEADSCALE_BIN" "PEBBLE_BIN=$PEBBLE_BIN" \
             "TAILSCALE_BIN=$TAILSCALE_BIN" "TAILSCALED_BIN=$TAILSCALED_BIN" \
-            ./server/tests/test-network.sh > "$RUNNER_TEMP/network.log" 2>&1 < /dev/null || status=$?
+            bash -c 'mount -t tmpfs tmpfs /run/dbus &&
+              exec ./server/tests/test-network.sh' \
+            > "$RUNNER_TEMP/network.log" 2>&1 < /dev/null || status=$?
+          sudo pkill -9 tailscaled || true
           cat "$RUNNER_TEMP/network.log"
-          [[ $status != 124 && $status != 137 ]] || echo "::error::The test did not end within 10 minutes"
+          [[ $status != 124 && $status != 137 ]] || echo "::error::The test did not end within 8 minutes"
           exit "$status"
