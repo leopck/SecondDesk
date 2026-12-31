@@ -59,7 +59,11 @@ cleanup() {
       kill "$(cat "$pf")" 2>/dev/null || true
     fi
   done
-  wait 2>/dev/null || true
+  sleep 1
+  # Whatever ignores the polite request must not keep the job running.
+  for n in "${NS_LIST[@]}"; do
+    ip netns pids "$(ns "$n")" 2>/dev/null | xargs -r kill -9 2>/dev/null || true
+  done
   for n in "${NS_LIST[@]}"; do
     ip netns delete "$(ns "$n")" 2>/dev/null || true
     rm -rf "/etc/netns/$(ns "$n")" 2>/dev/null || true
@@ -471,7 +475,7 @@ start_client_tsd() {
   rm -f "$dir/ts.sock"
   in_ns "$nsname" env SSL_CERT_FILE="$WORK/ca-bundle.pem" TS_NO_LOGS_NO_SUPPORT=true \
     "$TAILSCALED_BIN" --statedir="$dir" --socket="$dir/ts.sock" --tun=tailscale0 --no-logs-no-support \
-    >> "$dir/tsd.log" 2>&1 &
+    --verbose=2 >> "$dir/tsd.log" 2>&1 &
   echo $! > "$dir/tsd.pid"
   for _ in $(seq 1 60); do
     if [[ -S "$dir/ts.sock" ]]; then
@@ -864,6 +868,25 @@ classify_and_record() {
   LAST_PATH_KIND="$path_kind"
 }
 
+# Shows why two devices do or do not find a direct path.
+explain_path() {
+  info "=== Evidence: $1 ==="
+  local pair cname cdir n
+  for pair in "host-pc:$WORK/clients/host:$V2_IP" "viewer2:$WORK/clients/v2:$HOST_IP"; do
+    IFS=: read -r cname cdir peer <<< "$pair"
+    info "$cname: what it knows about $peer"
+    ts_cmd "$cname" "$cdir" status --json \
+      | jq -c --arg ip "$peer" '{self: .Self.Addrs}, (.Peer[]? | select(.TailscaleIPs | index($ip)) | {Addrs, CurAddr, Relay, Active})' || true
+    ts_cmd "$cname" "$cdir" debug peer-endpoint-changes "$peer" 2>&1 | tail -n 40 || true
+    grep -E 'disco|endpoint|magicsock' "$cdir/tsd.log" | tail -n 25 || true
+  done
+  for n in nat-home nat-rem2; do
+    info "$n: UDP connections"
+    in_ns "$n" conntrack -L -p udp 2>/dev/null | grep -E 'src=(203|198|192\.168\.(10\.10|30\.10))' | head -n 20 || true
+    in_ns "$n" iptables -nvL | grep -vE '^ +0 +0 ' || true
+  done
+}
+
 run_matrix_cell_pair() {
   local relay_mode="$1" own_flag="$2" portmap_mode="$3"
 
@@ -906,8 +929,8 @@ run_matrix_cell_pair() {
   classify_and_record "symmetric" viewer1 "$WORK/clients/v1" "$relay_mode" "$portmap_mode"
 
   if [[ "$relay_mode" == "default" && "$portmap_mode" == "none" ]]; then
-    [[ "$cone_path" == "direct" ]] \
-      || die "Expected cone viewer2 to connect directly in default mode without port mapping (got: $cone_path)"
+    DEFAULT_CONE_PATH="$cone_path"
+    [[ "$cone_path" == "direct" ]] || explain_path "no direct path from an ordinary network"
   fi
 }
 
@@ -916,6 +939,9 @@ run_matrix_cell_pair "default"        0 "none"
 run_matrix_cell_pair "own-relay-only" 1 "none"
 run_matrix_cell_pair "default"        0 "nat-pmp"
 run_matrix_cell_pair "own-relay-only" 1 "nat-pmp"
+column -t -s $'\t' "$RESULTS_FILE"
+[[ "$DEFAULT_CONE_PATH" == "direct" ]] \
+  || die "Expected cone viewer2 to connect directly in default mode without port mapping (got: $DEFAULT_CONE_PATH)"
 
 # Restore default mode without NAT-PMP for Sections 7-9 (also proves restart keeps devices)
 stop_headscale
