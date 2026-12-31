@@ -848,9 +848,11 @@ RESULTS_FILE="$WORK/matrix-results.tsv"
 
 measure_one() {
   local viewer_kind="$1" nsname="$2" cdir="$3" portmap_mode="$4"
-  local ping_out direct_line relay_line
+  local ping_out direct_line relay_line began=$SECONDS
 
-  ping_out="$(ts_cmd "$nsname" "$cdir" ping --c=8 --until-direct=true --timeout=3s "$HOST_IP" 2>&1 || true)"
+  # Traffic starts through the relay and moves to the direct path once both sides have
+  # found each other, so give that half a minute and note how long it took.
+  ping_out="$(ts_cmd "$nsname" "$cdir" ping --c=30 --until-direct=true --timeout=3s "$HOST_IP" 2>&1 || true)"
   info "[$viewer_kind | $portmap_mode] ping:"
   printf '%s\n' "$ping_out"
 
@@ -863,7 +865,7 @@ measure_one() {
 
   if [[ -n "$direct_line" ]]; then
     LAST_PATH_KIND="direct"
-    LAST_DETAIL="$(printf '%s' "$direct_line" | sed -n 's/.*\(via .*\)/\1/p')"
+    LAST_DETAIL="$(printf '%s' "$direct_line" | sed -n 's/.*\(via .*\)/\1/p') after $((SECONDS - began)) s"
   elif [[ -n "$relay_line" ]]; then
     LAST_PATH_KIND="relay"
     LAST_DETAIL="$(printf '%s' "$relay_line" | sed -n 's/.*\(via .*\)/\1/p')"
@@ -882,13 +884,13 @@ for run in 1 2 3 4 5; do
   measure_one "cone" viewer2 "$WORK/clients/v2" "none"
   if [[ "$LAST_PATH_KIND" == "direct" ]]; then
     cone_direct_count=$((cone_direct_count + 1))
-    cone_last_detail="$LAST_DETAIL"
+    cone_last_detail+="${cone_last_detail:+; }${LAST_DETAIL##* after }"
   else
     explain_path "cone/none run ${run}/5 was ${LAST_PATH_KIND} instead of direct"
     die "Expected cone/none to be direct in 5/5 client restarts (failed on run ${run}/5: ${LAST_PATH_KIND})"
   fi
 done
-printf 'cone\tnone\tdirect\t5/5 direct (%s)\n' "$cone_last_detail" >> "$RESULTS_FILE"
+printf 'cone\tnone\tdirect\t5/5 direct, after: %s\n' "$cone_last_detail" >> "$RESULTS_FILE"
 pass "cone / none connected directly in ${cone_direct_count}/5 consecutive client restarts"
 
 # Row 2 (symmetric / none): measure and record honestly
