@@ -791,10 +791,37 @@ explain_path() {
   done
 }
 
-# Preconditions before measuring:
-#   - host-pc sees public IPv4 203.0.113.10, MappingVariesByDestIP: false, and home region latency
-#   - viewer1 (symmetric NAT) sees MappingVariesByDestIP: true
-#   - viewer2 (cone NAT) sees MappingVariesByDestIP: false
+# Asks both address services from one socket and prints "cone" when both see the same
+# address and port, else "symmetric". netcheck cannot tell: with a single region it
+# stops after the first answer.
+nat_type() {
+  in_ns "$1" python3 - <<'PY'
+import os, socket, struct
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(1)
+seen = []
+for server in (("192.0.2.51", 3478), ("192.0.2.52", 19302)):
+    for _ in range(5):
+        s.sendto(struct.pack("!HHI", 1, 0, 0x2112A442) + os.urandom(12), server)
+        try:
+            data = s.recv(1500)
+        except socket.timeout:
+            continue
+        at = 20
+        while at + 4 <= len(data):
+            kind, size = struct.unpack("!HH", data[at:at + 4])
+            if kind == 0x20:
+                port, address = struct.unpack("!HI", data[at + 6:at + 12])
+                seen.append((address ^ 0x2112A442, port ^ 0x2112))
+                break
+            at += 4 + size + (-size % 4)
+        break
+print("no answer" if len(seen) != 2 else "cone" if seen[0] == seen[1] else "symmetric")
+PY
+}
+
+# Preconditions before measuring: the PC learns its public address, not the one on the
+# home network, and the simulated routers are of the kind the table says.
 for pair in "host-pc:$WORK/clients/host" "viewer1:$WORK/clients/v1" "viewer2:$WORK/clients/v2"; do
   cname="${pair%%:*}"
   cdir="${pair#*:}"
@@ -806,17 +833,15 @@ for pair in "host-pc:$WORK/clients/host" "viewer1:$WORK/clients/v1" "viewer2:$WO
   if [[ "$cname" == "host-pc" ]]; then
     printf '%s\n' "$nc_out" | grep -Fq '203.0.113.10:' \
       || die "Precondition failed: host-pc netcheck did not report 203.0.113.10"
-    printf '%s\n' "$nc_out" | grep -Fq 'MappingVariesByDestIP: false' \
-      || die "Precondition failed: host-pc netcheck must report MappingVariesByDestIP: false"
-  elif [[ "$cname" == "viewer1" ]]; then
-    printf '%s\n' "$nc_out" | grep -Fq 'MappingVariesByDestIP: true' \
-      || die "Precondition failed: viewer1 netcheck must report MappingVariesByDestIP: true"
-  elif [[ "$cname" == "viewer2" ]]; then
-    printf '%s\n' "$nc_out" | grep -Fq 'MappingVariesByDestIP: false' \
-      || die "Precondition failed: viewer2 netcheck must report MappingVariesByDestIP: false"
+    ! printf '%s\n' "$nc_out" | grep -Fq 'MappingVariesByDestIP: true' \
+      || die "Precondition failed: host-pc takes its ordinary router for a difficult one"
   fi
 done
-pass "preconditions verified: host-pc=203.0.113.10 (MappingVariesByDestIP: false), viewer1=symmetric (true), viewer2=cone (false)"
+for want in host-pc:cone viewer1:symmetric viewer2:cone; do
+  got="$(nat_type "${want%%:*}")"
+  [[ "$got" == "${want#*:}" ]] || die "Precondition failed: ${want%%:*} is behind '$got', expected '${want#*:}'"
+done
+pass "the PC learns its public address; the phone network is symmetric, the other two are cone"
 
 RESULTS_FILE="$WORK/matrix-results.tsv"
 : > "$RESULTS_FILE"
