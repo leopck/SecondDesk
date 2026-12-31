@@ -108,6 +108,7 @@ regions:
         regionid: 1
         hostname: derp1f.tailscale.com
 END
+# PowerShell ends piped text with a carriage return. This comment takes it.
 "@
 # WSL 1 on the runner has no name lookup, so Windows downloads the server.
 $binary = Join-Path $WorkDir 'headscale'
