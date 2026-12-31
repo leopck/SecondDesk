@@ -1222,7 +1222,7 @@ void testAwayAccessSummary() {
     // Joining is offered only when no network is in use, so that a PC is never
     // taken off its company network. An address from an old login is not shown.
     const std::pair<const char*, bool> states[] = {
-        {"NeedsLogin", true},        {"NoState", true}, {"Stopped", false}, {"Starting", false},
+        {"NeedsLogin", true},        {"NoState", false}, {"Stopped", false}, {"Starting", false},
         {"NeedsMachineAuth", false}, {"Running", false}};
     for (const auto& [name, canJoin] : states) {
         status.backendState = name;

@@ -4,36 +4,36 @@
     {
       "id": "moonlight-x64",
       "repository": "leopck/moonlight-qt",
-      "release": "productivity-v0.1.0-rc7.2",
+      "release": "productivity-v0.1.0-rc7.4",
       "asset": "MoonlightPortable-x64-6.2.0-productivity.9.zip",
-      "sha256": "649b7dd3d6aa3b29cbf0c251adbc6ff0adb8f3077d0b35016bcd2cefe0bada8e",
+      "sha256": "9d07d8420d1ae0efca6317bda8205dee0f8f0f446e96ca2975bacd7d9ed39864",
       "kind": "moonlight",
       "destination": "moonlight/x64"
     },
     {
       "id": "moonlight-arm64",
       "repository": "leopck/moonlight-qt",
-      "release": "productivity-v0.1.0-rc7.2",
+      "release": "productivity-v0.1.0-rc7.4",
       "asset": "MoonlightPortable-arm64-6.2.0-productivity.9.zip",
-      "sha256": "2e860121c9404ab783b0a7a399f65673fffc758ac2362de6e30c6f2d835e894e",
+      "sha256": "430f12b95899521e4d7535f84ca027d4461bf28791448b479481ca1b277b2dc4",
       "kind": "moonlight",
       "destination": "moonlight/arm64"
     },
     {
       "id": "sunshine-amd64",
       "repository": "leopck/Sunshine",
-      "release": "productivity-v0.1.0-rc7.3",
+      "release": "productivity-v0.1.0-rc7.4",
       "asset": "Sunshine-Windows-AMD64-installer.msi",
-      "sha256": "dca910571b212d4fb2c4bef3468b179a40b1732122db3154c418ed240f1069c2",
+      "sha256": "f55512829859bc72c283119115f9dbf932a51686ae37da6133936d9f7c7526ef",
       "kind": "file",
       "destination": "sunshine/Sunshine-Windows-AMD64-installer.msi"
     },
     {
       "id": "sunshine-arm64",
       "repository": "leopck/Sunshine",
-      "release": "productivity-v0.1.0-rc7.3",
+      "release": "productivity-v0.1.0-rc7.4",
       "asset": "Sunshine-Windows-ARM64-installer.msi",
-      "sha256": "d122f70683151128b9706e821968cc7c98dcc1bf36529f0367de8db2b2db3395",
+      "sha256": "25220e2d4bd594330d01aad9d98fc322ee6f2a41dd4b7dcf2a34503e46a096a6",
       "kind": "file",
       "destination": "sunshine/Sunshine-Windows-ARM64-installer.msi"
     }

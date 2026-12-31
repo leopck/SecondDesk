@@ -52,7 +52,7 @@ $deadline = (Get-Date).AddSeconds(60)
 do {
     Start-Sleep -Seconds 2
     $r = Invoke-Launcher 'signed-out'
-} while ($r.state -ne 'NeedsLogin' -and $r.state -ne 'NoState' -and (Get-Date) -lt $deadline)
+} while ($r.state -ne 'NeedsLogin' -and (Get-Date) -lt $deadline)
 Assert-That ($r.title -match 'has not joined') 'reads the real signed-out answer'
 
 $r = Invoke-Launcher 'http-refused' @("http://${hostName}", $fakeKey)

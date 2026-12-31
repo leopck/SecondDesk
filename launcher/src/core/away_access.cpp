@@ -281,7 +281,9 @@ AwaySummary summarizeAwayAccess(bool installed, const TailscaleStatus* status, b
         s.hint = "Click the Tailscale icon next to the clock and choose Connect.";
         return s;
     }
-    if (state == "Starting") {
+    // Tailscale reports NoState for a moment after it starts, also when this PC
+    // belongs to a network. It is not a sign that the PC is free to join another.
+    if (state == "Starting" || state == "NoState") {
         s.state = AwayState::Starting;
         s.title = "Tailscale is connecting...";
         s.hint = "This usually takes a few seconds.";
