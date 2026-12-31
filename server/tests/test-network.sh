@@ -459,7 +459,7 @@ stop_client_tsd() {
 
 ts_cmd() {
   local nsname="$1" dir="$2"; shift 2
-  in_ns "$nsname" "$TAILSCALE_BIN" --socket="$dir/ts.sock" "$@"
+  in_ns "$nsname" timeout --kill-after=5 90 "$TAILSCALE_BIN" --socket="$dir/ts.sock" "$@"
 }
 
 wait_client_running() {

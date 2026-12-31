@@ -96,7 +96,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # A process left behind must not hold the step open, and a hang must leave its
+          # log, so write to a file and end the test ourselves.
+          status=0
           # sudo drops most of the environment, so name what the test needs.
-          sudo env "HEADSCALE_BIN=$HEADSCALE_BIN" "PEBBLE_BIN=$PEBBLE_BIN" \
+          sudo timeout --kill-after=20 600 env "HEADSCALE_BIN=$HEADSCALE_BIN" "PEBBLE_BIN=$PEBBLE_BIN" \
             "TAILSCALE_BIN=$TAILSCALE_BIN" "TAILSCALED_BIN=$TAILSCALED_BIN" \
-            ./server/tests/test-network.sh
+            ./server/tests/test-network.sh > "$RUNNER_TEMP/network.log" 2>&1 < /dev/null || status=$?
+          cat "$RUNNER_TEMP/network.log"
+          [[ $status != 124 && $status != 137 ]] || echo "::error::The test did not end within 10 minutes"
+          exit "$status"

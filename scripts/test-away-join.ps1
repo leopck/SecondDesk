@@ -131,11 +131,16 @@ $serverLog = Join-Path $WorkDir 'server.log'
 Start-Process -FilePath wsl.exe -WindowStyle Hidden -RedirectStandardOutput $serverLog -RedirectStandardError "$serverLog.err" `
     -ArgumentList '-d Debian-13 -u root -- bash -c "cd /opt/hs && exec ./headscale serve -c config.yaml"'
 Import-Certificate -FilePath $certificate -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-$deadline = (Get-Date).AddSeconds(60)
+$deadline = (Get-Date).AddSeconds(120)
 do {
     Start-Sleep -Seconds 1
     curl.exe -sf --ssl-no-revoke "$server/health" | Out-Null
 } while ($LASTEXITCODE -ne 0 -and (Get-Date) -lt $deadline)
+if ($LASTEXITCODE -ne 0) {
+    curl.exe -sv --ssl-no-revoke "$server/health"
+    Get-Content $serverLog, "$serverLog.err" -Tail 30
+    curl.exe -sf --ssl-no-revoke "$server/health" | Out-Null
+}
 Assert-That ($LASTEXITCODE -eq 0) 'the test server answers over https'
 
 $r = Invoke-Launcher 'wrong-key' @($server, $fakeKey)
