@@ -96,4 +96,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo -E ./server/tests/test-network.sh
+          # sudo drops most of the environment, so name what the test needs.
+          sudo env "HEADSCALE_BIN=$HEADSCALE_BIN" "PEBBLE_BIN=$PEBBLE_BIN" \
+            "TAILSCALE_BIN=$TAILSCALE_BIN" "TAILSCALED_BIN=$TAILSCALED_BIN" \
+            ./server/tests/test-network.sh
