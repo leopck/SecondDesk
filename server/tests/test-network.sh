@@ -536,13 +536,18 @@ for row in \
     "expired|$WORK/keys/expired|https://desk.test.example|authkey expired" \
     "unreachable|$WORK/keys/v1|https://192.0.2.99|timeout waiting for Tailscale"; do
   IFS='|' read -r cname kpath url expect <<< "$row"
-  set +e
-  out="$(ts_cmd viewer1 "$WORK/clients/err" up \
-    --login-server="$url" --auth-key="file:$kpath" \
-    --accept-dns=true --accept-routes=false --timeout=5s 2>&1)"
-  rc=$?
-  set -e
-  (( rc != 0 )) || die "HTTPS error case '$cname' exited 0"
+  # tailscaled sometimes reports the error of the attempt before. Ask again then.
+  for _ in 1 2 3; do
+    set +e
+    out="$(ts_cmd viewer1 "$WORK/clients/err" up \
+      --login-server="$url" --auth-key="file:$kpath" \
+      --accept-dns=true --accept-routes=false --timeout=5s 2>&1)"
+    rc=$?
+    set -e
+    (( rc != 0 )) || die "HTTPS error case '$cname' exited 0"
+    printf '%s' "$out" | grep -q "$expect" && break
+    sleep 2
+  done
   printf '%s' "$out" | grep -q "$expect" || die "HTTPS error case '$cname' missing '$expect': $out"
 done
 pass "HTTPS tailscale up error cases verified (wrong, used, expired, unreachable)"
