@@ -175,6 +175,15 @@ in_ns nat-rem2 iptables -P FORWARD DROP
 in_ns nat-rem2 iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 in_ns nat-rem2 iptables -A FORWARD -i lan -o wan -j ACCEPT
 
+# Routers drop packets that nobody asked for. This matters for more than safety:
+# if Linux delivers such a packet to the router itself, its connection table keeps
+# the entry, and the PC's own packet to the same peer then gets another source
+# port. Direct connections would fail here although they work at home.
+for n in nat-home nat-rem1 nat-rem2; do
+  in_ns "$n" iptables -A INPUT -i wan -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  in_ns "$n" iptables -A INPUT -i wan -j DROP
+done
+
 pass "network namespaces, home NAT (no hairpin), symmetric remote NAT 1, and cone remote NAT 2 ready"
 
 # ---------------------------------------------------------------------------
