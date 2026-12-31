@@ -1,3 +1,4 @@
+#include "core/away_access.h"
 #include "core/computer_store.h"
 #include "core/host_sharing_config.h"
 #include "core/hotkey_manager.h"
@@ -1148,6 +1149,151 @@ void testHostSharingConfig() {
     CHECK_EQ(plainHostSharingSummary(none), std::string("Sharing from approved devices: Off"));
 }
 
+const char kRunningStatus[] = R"({
+  "Version": "1.106.7-t6e0a772fa",
+  "TUN": true,
+  "BackendState": "Running",
+  "HaveNodeKey": true,
+  "AuthURL": "",
+  "TailscaleIPs": ["100.64.0.2", "fd7a:115c:a1e0::2"],
+  "Self": {
+    "ID": "2", "NodeID": 2, "HostName": "OFFICE \u003c\"PC\"\u003e",
+    "DNSName": "office-pc.desk.internal.",
+    "TailscaleIPs": ["fd7a:115c:a1e0::2", "100.64.0.2"],
+    "AllowedIPs": null, "RxBytes": -1.5e3, "Online": true,
+    "CapMap": {"a": [{"b": []}], "c": null}
+  },
+  "Health": [],
+  "CurrentTailnet": {"Name": "x", "MagicDNSSuffix": "desk.internal", "MagicDNSEnabled": true},
+  "Peer": null
+})";
+
+void testAwayAccessStatus() {
+    TailscaleStatus status;
+    CHECK_TRUE(parseTailscaleStatus(kRunningStatus, status));
+    CHECK_EQ(status.backendState, std::string("Running"));
+    CHECK_EQ(status.deviceName, std::string("office-pc.desk.internal"));
+    CHECK_EQ(status.ipv4, std::string("100.64.0.2"));
+    CHECK_TRUE(status.online);
+
+    // Names are shown only when they work on the network.
+    std::string noNames = kRunningStatus;
+    noNames.replace(noNames.find("\"MagicDNSEnabled\": true"), 23, "\"MagicDNSEnabled\": false");
+    CHECK_TRUE(parseTailscaleStatus(noNames, status));
+    CHECK_TRUE(status.deviceName.empty());
+
+    // A signed-out client has no Self details. Changed types do not break the rest.
+    CHECK_TRUE(parseTailscaleStatus(R"({"BackendState":"NeedsLogin","Self":null})", status));
+    CHECK_TRUE(status.ipv4.empty() && !status.online);
+    CHECK_TRUE(parseTailscaleStatus(
+        R"({"Self":{"DNSName":7,"Online":"yes","TailscaleIPs":{"a":1}},"BackendState":"Running"})", status));
+
+    // Every shortened answer is rejected, never half used.
+    const std::string whole = kRunningStatus;
+    for (std::size_t size = 0; size < whole.size(); ++size) {
+        TailscaleStatus partial;
+        partial.backendState = "untouched";
+        CHECK_TRUE(!parseTailscaleStatus(std::string_view(whole).substr(0, size), partial));
+        CHECK_EQ(partial.backendState, std::string("untouched"));
+    }
+    CHECK_TRUE(!parseTailscaleStatus(whole + "x", status));
+    CHECK_TRUE(!parseTailscaleStatus("failed to connect to local Tailscale service", status));
+    CHECK_TRUE(!parseTailscaleStatus(R"({"Version":"1"})", status));
+    CHECK_TRUE(!parseTailscaleStatus(R"({"BackendState":"\u00zz"})", status));
+    CHECK_TRUE(!parseTailscaleStatus("{\"a\":" + std::string(100000, '[') , status));
+}
+
+void testAwayAccessSummary() {
+    TailscaleStatus status;
+    CHECK_TRUE(parseTailscaleStatus(kRunningStatus, status));
+
+    const AwaySummary ready = summarizeAwayAccess(true, &status, true);
+    CHECK_TRUE(ready.state == AwayState::Ready);
+    CHECK_EQ(ready.address, std::string("100.64.0.2"));
+    CHECK_TRUE(!ready.canJoin);
+
+    CHECK_TRUE(summarizeAwayAccess(true, &status, false).state == AwayState::HostOff);
+    status.online = false;
+    CHECK_TRUE(summarizeAwayAccess(true, &status, true).state == AwayState::ServerOffline);
+
+    CHECK_TRUE(summarizeAwayAccess(false, nullptr, true).state == AwayState::NotInstalled);
+    CHECK_TRUE(summarizeAwayAccess(true, nullptr, true).state == AwayState::NotAnswering);
+
+    // Joining is offered only when no network is in use, so that a PC is never
+    // taken off its company network. An address from an old login is not shown.
+    const std::pair<const char*, bool> states[] = {
+        {"NeedsLogin", true},        {"NoState", true}, {"Stopped", false}, {"Starting", false},
+        {"NeedsMachineAuth", false}, {"Running", false}};
+    for (const auto& [name, canJoin] : states) {
+        status.backendState = name;
+        const AwaySummary s = summarizeAwayAccess(true, &status, true);
+        CHECK_EQ(s.canJoin, canJoin);
+        CHECK_EQ(s.address.empty(), std::string(name) != "Running");
+        CHECK_TRUE(!s.title.empty() && !s.hint.empty());
+    }
+}
+
+void testAwayAccessJoin() {
+    std::string address;
+    std::string error;
+    const std::pair<const char*, const char*> good[] = {
+        {"desk.example.com", "https://desk.example.com"},
+        {"  HTTPS://Desk.Example.com/ ", "https://desk.example.com"},
+        {"desk.example.com:443", "https://desk.example.com"},
+        {"https://desk.example.com:8443/", "https://desk.example.com:8443"},
+    };
+    for (const auto& [input, expected] : good) {
+        CHECK_TRUE(normalizeServerAddress(input, address, error));
+        CHECK_EQ(address, std::string(expected));
+    }
+    address = "unchanged";
+    for (const char* bad : {"", "desk", "http://desk.example.com", "desk.example.com/path", "a..b.com",
+                            ".example.com", "desk.example.com:0", "desk.example.com:70000", "desk.example.com:",
+                            "desk.example.com --force-reauth", "user@desk.example.com", "-desk.example.com",
+                            "desk.example.com:99999999999999999999"}) {
+        CHECK_TRUE(!normalizeServerAddress(bad, address, error));
+        CHECK_TRUE(!error.empty());
+    }
+    CHECK_EQ(address, std::string("unchanged"));
+
+    std::string key;
+    const std::string sample = "hskey-auth-a-cdefg_ijkl-" + std::string(32, 'x') + "-_" + std::string(30, '7');
+    CHECK_TRUE(validateJoinKey(" " + sample + "\r\n", key, error));
+    CHECK_EQ(key, sample);
+    for (const std::string& bad : {std::string(), sample.substr(0, 87), sample + "x", std::string(88, 'a'),
+                                   "tskey-auth-" + sample.substr(11), sample.substr(0, 86) + " x"}) {
+        CHECK_TRUE(!validateJoinKey(bad, key, error));
+        CHECK_TRUE(!error.empty());
+    }
+
+    const auto args = buildTailscaleJoinArgs("https://desk.example.com", "C:\\Temp\\key file");
+    CHECK_EQ(args.front(), std::string("up"));
+    const auto has = [&args](const char* wanted) {
+        return std::find(args.begin(), args.end(), wanted) != args.end();
+    };
+    CHECK_TRUE(has("--login-server=https://desk.example.com"));
+    CHECK_TRUE(has("--auth-key=file:C:\\Temp\\key file"));
+    CHECK_TRUE(has("--unattended"));
+
+    // Messages recorded from Tailscale 1.106.6 with Headscale 0.29.9.
+    const std::pair<const char*, const char*> messages[] = {
+        {"backend error: authkey expired", "has expired"},
+        {"backend error: authkey already used", "already used"},
+        {"backend error: invalid pre auth key", "did not accept"},
+        {"backend error: handling register with auth key: invalid auth key: crypto/bcrypt: hashedPassword is "
+         "not the hash of the given password",
+         "did not accept"},
+        {"timeout waiting for Tailscale service to enter a Running state; check health with \"tailscale status\"",
+         "did not answer"},
+        {"x509: certificate has expired or is not yet valid", "certificate"},
+        {"something new", "could not join"},
+    };
+    for (const auto& [message, expected] : messages) {
+        CHECK_TRUE(plainJoinError(message, false).find(expected) != std::string::npos);
+    }
+    CHECK_TRUE(plainJoinError("", true).find("did not answer") != std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -1164,6 +1310,9 @@ int main() {
         testShortcutRecordingAndConflicts();
         testLayoutCheckAndPng();
         testHostSharingConfig();
+        testAwayAccessStatus();
+        testAwayAccessSummary();
+        testAwayAccessJoin();
     } catch (const std::exception& exception) {
         std::cerr << "Unhandled exception: " << exception.what() << "\n";
         return 1;

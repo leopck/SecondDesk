@@ -80,6 +80,15 @@ inline constexpr int kIdHostPrintSpoolBtn = 304;
 inline constexpr int kIdHostPrintToggle = 305;
 inline constexpr int kIdHostMicToggle = 306;
 inline constexpr int kIdHostPrintPaste = 307;
+inline constexpr int kIdHostTabConnections = 310;
+inline constexpr int kIdHostTabAway = 311;
+inline constexpr int kIdAwayCopyAddress = 312;
+inline constexpr int kIdAwayRefresh = 313;
+inline constexpr int kIdAwayServerEdit = 314;
+inline constexpr int kIdAwayKeyEdit = 315;
+inline constexpr int kIdAwayJoin = 316;
+inline constexpr int kIdAwayGuide = 317;
+inline constexpr int kIdAwayGetTailscale = 318;
 
 // Settings view (400..499)
 inline constexpr int kIdSetTabShortcuts = 400;
@@ -132,6 +141,7 @@ inline constexpr UINT kMsgRefreshStatus = WM_APP + 1;
 inline constexpr UINT kMsgServiceLine = WM_APP + 2;
 inline constexpr UINT kMsgStreamEnded = WM_APP + 3;
 inline constexpr UINT kMsgPairEnded = WM_APP + 4;
+inline constexpr UINT kMsgAwayUpdated = WM_APP + 5;
 
 // Logical design size (scaled by DPI)
 inline constexpr int kLogicalWindowWidth = 1020;

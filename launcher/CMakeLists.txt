@@ -8,6 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(SECONDDESK_BUILD_WIN32_GUI "Build the native Windows SecondDeskLauncher GUI (Windows only)" ON)
 
 add_library(seconddesk_launcher_core STATIC
+    src/core/away_access.cpp
     src/core/computer_store.cpp
     src/core/host_sharing_config.cpp
     src/core/hotkey_manager.cpp
@@ -36,6 +37,7 @@ if(WIN32 AND SECONDDESK_BUILD_WIN32_GUI)
         src/win32/main.cpp
         src/win32/win32_process.cpp
         src/win32/win32_sunshine.cpp
+        src/win32/win32_tailscale.cpp
         src/win32/win32_theme.cpp
         src/win32/win32_ui.cpp
         src/win32/win32_ui_test.cpp

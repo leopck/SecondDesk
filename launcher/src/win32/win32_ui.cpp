@@ -1023,6 +1023,11 @@ LRESULT SecondDeskMainWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         case kMsgRefreshStatus:
             refreshStatus();
             return 0;
+        case kMsgAwayUpdated:
+            for (const auto& view : views_) {
+                view->notifyStatusUpdated();
+            }
+            return 0;
         case kMsgServiceLine: {
             std::unique_ptr<std::string> line(reinterpret_cast<std::string*>(lp));
             if (line && app_.session.tracker.applyClientLine(*line)) {

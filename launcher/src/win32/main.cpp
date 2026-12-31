@@ -1,4 +1,5 @@
 #include "win32/win32_sunshine.h"
+#include "win32/win32_tailscale.h"
 #include "win32/win32_theme.h"
 #include "win32/win32_ui.h"
 
@@ -45,6 +46,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
                 const bool ok =
                     seconddesk::win32::Win32SunshineBackend::enableHostSharingAndRestart(overridePath, message);
                 exitCode = ok ? 0 : 1;
+                handledMode = true;
+                break;
+            }
+            if (arg == L"--away-test" && i + 1 < argc) {
+                const bool join = i + 3 < argc;
+                exitCode = seconddesk::win32::runAwayTest(argv[i + 1], join ? argv[i + 2] : L"",
+                                                          join ? argv[i + 3] : L"");
                 handledMode = true;
                 break;
             }
