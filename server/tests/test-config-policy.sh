@@ -49,18 +49,18 @@ try:
     assert "no-new-privileges:true" in svc["security_opt"], "missing no-new-privileges"
     assert svc["user"] != "0:0" and svc["user"] != "root", "must not run as root"
     ports = sorted(svc["ports"])
-    assert ports == ["3478:3478/udp", "443:8443/tcp"], f"unexpected published ports: {ports}"
+    assert ports == ["443:8443/tcp"], f"unexpected published ports: {ports}"
     assert svc["logging"]["options"]["max-size"], "missing log rotation max-size"
     assert svc["logging"]["options"]["max-file"], "missing log rotation max-file"
 except ImportError:
     assert re.search(r"image:\s+\S+@sha256:[0-9a-f]{64}", text), "Image not pinned by digest"
     assert re.search(r"read_only:\s+true", text), "read_only must be true"
     assert "no-new-privileges:true" in text, "missing no-new-privileges"
-    assert '"443:8443/tcp"' in text and '"3478:3478/udp"' in text, "missing expected ports"
-    for bad in ("80:", "8080:", "9090:", "50443:"):
+    assert '"443:8443/tcp"' in text, "missing 443/tcp port"
+    for bad in ("80:", "3478:", "8080:", "9090:", "50443:"):
         assert f'"{bad}' not in text, f"forbidden port published: {bad}"
 PY
-pass "compose.yaml hardening, digest pin, log rotation, and ports (443/tcp, 3478/udp only)"
+pass "compose.yaml hardening, digest pin, log rotation, and port (443/tcp only)"
 
 # ---------------------------------------------------------------------------
 # 2. Verify setup.sh argument validation
@@ -85,62 +85,79 @@ if SECONDDESK_SERVER_DIR="$SANDBOX" "$SERVER_DIR/setup.sh" \
     --no-start --skip-network-checks >/dev/null 2>&1; then
   die "setup.sh accepted non-HTTPS --acme-url"
 fi
-pass "setup.sh rejects invalid domains, emails, and non-HTTPS ACME URLs"
+if SECONDDESK_SERVER_DIR="$SANDBOX" "$SERVER_DIR/setup.sh" \
+    --domain "desk.example.com" --email "user@example.com" --own-relay-only \
+    --no-start --skip-network-checks >/dev/null 2>&1; then
+  die "setup.sh unexpectedly accepted removed --own-relay-only flag"
+fi
+pass "setup.sh rejects invalid domains, emails, non-HTTPS ACME URLs, and removed --own-relay-only"
 
 # ---------------------------------------------------------------------------
-# 3. Verify setup.sh config rendering (default + --own-relay-only) & safe rerun
+# 3. Verify setup.sh config + derp.yaml rendering & safe rerun
 # ---------------------------------------------------------------------------
 SECONDDESK_SERVER_DIR="$SANDBOX" "$SERVER_DIR/setup.sh" \
   --domain "Desk.Example.COM" --email "user@example.com" --no-start --skip-network-checks >/dev/null
 
 grep -q '^server_url: https://desk.example.com$' "$SANDBOX/config/config.yaml" \
   || die "domain was not lowercased in config.yaml"
-grep -q 'https://controlplane.tailscale.com/derpmap/default' "$SANDBOX/config/config.yaml" \
-  || die "default mode must include Tailscale public DERP map URL"
+grep -q 'automatically_add_embedded_derp_region: false' "$SANDBOX/config/config.yaml" \
+  || die "config.yaml must set automatically_add_embedded_derp_region: false"
+grep -q 'stun_listen_addr: "127.0.0.1:3478"' "$SANDBOX/config/config.yaml" \
+  || die "config.yaml must bind STUN to 127.0.0.1:3478 only"
+grep -q '^  urls: \[\]$' "$SANDBOX/config/config.yaml" \
+  || die "config.yaml must set derp.urls: []"
+grep -q '/etc/headscale/derp.yaml' "$SANDBOX/config/config.yaml" \
+  || die "config.yaml must reference /etc/headscale/derp.yaml"
 grep -q '^  expiry: 180d$' "$SANDBOX/config/config.yaml" \
   || die "node.expiry must be 180d"
 grep -q '^tls_letsencrypt_challenge_type: TLS-ALPN-01$' "$SANDBOX/config/config.yaml" \
   || die "challenge type must be TLS-ALPN-01"
 
-# Validate rendered default config with real headscale configtest (rewrite container paths to sandbox)
+# Verify rendered derp.yaml has the 3 expected nodes in order
+python3 - "$SANDBOX/config/derp.yaml" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+reg = doc["regions"][999]
+assert reg["regioncode"] == "home"
+nodes = reg["nodes"]
+assert len(nodes) == 3, nodes
+assert nodes[0]["hostname"] == "stun.cloudflare.com" and nodes[0]["stunonly"] is True and nodes[0]["stunport"] == 3478
+assert nodes[1]["hostname"] == "stun.l.google.com" and nodes[1]["stunonly"] is True and nodes[1]["stunport"] == 19302
+assert nodes[2]["hostname"] == "desk.example.com" and nodes[2]["derpport"] == 443 and nodes[2]["stunport"] == -1
+assert not nodes[2].get("stunonly", False)
+PY
+
+# Validate rendered config + derp.yaml with real headscale configtest
 sed -e "s|/var/lib/headscale|${SANDBOX}/data|g" \
     -e "s|/etc/headscale|${SANDBOX}/config|g" \
     -e "s|/var/run/headscale|${SANDBOX}/run|g" \
     "$SANDBOX/config/config.yaml" > "$SANDBOX/config/config-local.yaml"
 mkdir -p "$SANDBOX/run"
 "$HEADSCALE_BIN" -c "$SANDBOX/config/config-local.yaml" configtest >/dev/null
-pass "default rendered config passes real headscale v0.29.9 configtest"
+pass "rendered config.yaml and derp.yaml pass real headscale v0.29.9 configtest"
 
-# Record hashes of generated keys and DB, then rerun setup.sh with --own-relay-only
+# Record hashes of generated keys, DB, policy, and custom derp.yaml, then rerun setup.sh
 HASH_BEFORE="$(sha256sum "$SANDBOX/data/db.sqlite" "$SANDBOX/data/noise_private.key" "$SANDBOX/data/derp_server_private.key")"
 printf '// custom-comment\n' >> "$SANDBOX/config/policy.hujson"
+printf '# custom-stun-note\n' >> "$SANDBOX/config/derp.yaml"
 POLICY_BEFORE="$(sha256sum "$SANDBOX/config/policy.hujson")"
+DERP_BEFORE="$(sha256sum "$SANDBOX/config/derp.yaml")"
 
 SECONDDESK_SERVER_DIR="$SANDBOX" "$SERVER_DIR/setup.sh" \
-  --domain "desk.example.com" --email "user@example.com" --own-relay-only --no-start --skip-network-checks >/dev/null
+  --domain "desk.example.com" --email "user@example.com" --no-start --skip-network-checks >/dev/null
 
 HASH_AFTER="$(sha256sum "$SANDBOX/data/db.sqlite" "$SANDBOX/data/noise_private.key" "$SANDBOX/data/derp_server_private.key")"
 POLICY_AFTER="$(sha256sum "$SANDBOX/config/policy.hujson")"
+DERP_AFTER="$(sha256sum "$SANDBOX/config/derp.yaml")"
 [[ "$HASH_BEFORE" == "$HASH_AFTER" ]] || die "rerunning setup.sh modified existing keys or database!"
 [[ "$POLICY_BEFORE" == "$POLICY_AFTER" ]] || die "rerunning setup.sh overwrote existing policy.hujson!"
+[[ "$DERP_BEFORE" == "$DERP_AFTER" ]] || die "rerunning setup.sh overwrote existing derp.yaml!"
 
-if grep -q 'controlplane.tailscale.com' "$SANDBOX/config/config.yaml"; then
-  die "--own-relay-only must disable Tailscale public DERP map URL"
-fi
-grep -q '^  urls: \[\]$' "$SANDBOX/config/config.yaml" || die "--own-relay-only must set derp.urls: []"
-
-sed -e "s|/var/lib/headscale|${SANDBOX}/data|g" \
-    -e "s|/etc/headscale|${SANDBOX}/config|g" \
-    -e "s|/var/run/headscale|${SANDBOX}/run|g" \
-    "$SANDBOX/config/config.yaml" > "$SANDBOX/config/config-own-relay-local.yaml"
-"$HEADSCALE_BIN" -c "$SANDBOX/config/config-own-relay-local.yaml" configtest >/dev/null
-
-# Secret permissions check
 for sf in "$SANDBOX/.env" "$SANDBOX/data/db.sqlite" "$SANDBOX/data/noise_private.key" "$SANDBOX/data/derp_server_private.key"; do
   mode="$(stat -c '%a' "$sf")"
   [[ "$mode" == "600" ]] || die "$sf has mode $mode, expected 600"
 done
-pass "--own-relay-only config passes configtest, rerun preserves keys/DB/policy, secrets are 0600"
+pass "rerun preserves keys, DB, policy.hujson, and custom derp.yaml; secrets are mode 0600"
 
 # ---------------------------------------------------------------------------
 # 4. Verify production policy.hujson with real headscale policy check + tests
@@ -273,20 +290,8 @@ for s in socks: s.close()
 print(*ports)
 ')
 
-cat > "$LIVE/config/derp.yaml" <<'EOF'
-regions:
-  999:
-    regionid: 999
-    regioncode: local
-    regionname: Loopback Test
-    nodes:
-      - name: 999a
-        regionid: 999
-        hostname: 127.0.0.1
-        ipv4: 127.0.0.1
-        stunonly: true
-        stunport: 3478
-EOF
+# Use the real rendered derp.yaml from setup.sh so we verify Headscale serves it verbatim to clients.
+cp "$SANDBOX/config/derp.yaml" "$LIVE/config/derp.yaml"
 
 cat > "$LIVE/config/config.yaml" <<EOF
 server_url: http://127.0.0.1:${HS_PORT}
@@ -496,6 +501,23 @@ if [[ -n "$TAILSCALE_BIN" && -x "$TAILSCALE_BIN" && -n "$TAILSCALED_BIN" && -x "
   "$TAILSCALE_BIN" --socket="$LIVE/ts_host/ts.sock" up \
     --login-server="http://127.0.0.1:${HS_PORT}" --auth-key="file:$LIVE/keys/pc" \
     --hostname="desktop-9x8y" --accept-dns=true --accept-routes=false --timeout=15s
+
+  # Verify Headscale v0.29.9 serves the exact expected DERP map to the real Tailscale client
+  DERP_JSON="$("$TAILSCALE_BIN" --socket="$LIVE/ts_host/ts.sock" debug derp-map)"
+  printf '%s' "$DERP_JSON" | python3 -c '
+import json, sys
+dm = json.load(sys.stdin)
+assert list(dm["Regions"].keys()) == ["999"], dm
+reg = dm["Regions"]["999"]
+assert reg["RegionID"] == 999 and reg["RegionCode"] == "home"
+by_host = {n["HostName"]: n for n in reg["Nodes"]}
+assert set(by_host.keys()) == {"stun.cloudflare.com", "stun.l.google.com", "desk.example.com"}, by_host
+assert by_host["stun.cloudflare.com"].get("STUNOnly") is True and by_host["stun.cloudflare.com"].get("STUNPort") == 3478
+assert by_host["stun.l.google.com"].get("STUNOnly") is True and by_host["stun.l.google.com"].get("STUNPort") == 19302
+relay = by_host["desk.example.com"]
+assert not relay.get("STUNOnly", False) and relay.get("DERPPort") == 443 and relay.get("STUNPort") == -1
+'
+  pass "Headscale v0.29.9 serves exact derp.yaml (2 STUN-only + 1 TCP-443 home relay) via tailscale debug derp-map"
 
   start_tsd "$LIVE/ts_viewer"
   "$TAILSCALE_BIN" --socket="$LIVE/ts_viewer/ts.sock" up \

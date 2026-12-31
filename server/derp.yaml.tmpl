@@ -1,0 +1,33 @@
+# Rendered by setup.sh for Headscale v0.29.9.
+# One region (999) pairs two public STUN-only servers with your home relay on TCP 443.
+#
+# Verified against Tailscale v1.106.6:
+#   - derp/derphttp/derphttp_client.go:716-722 skips STUNOnly nodes when dialing DERP.
+#   - net/netcheck/netcheck.go:1675-1679 disables STUN probes when STUNPort < 0 (-1).
+#   - tailcfg/derpmap.go:199-208 and netcheck.go:1473 select region 999 as PreferredDERP
+#     because node 999a is not STUNOnly; netcheck.go:569,667 probes both STUN nodes.
+#
+# You may change the two stunonly servers below to any RFC 5389 STUN servers,
+# then restart Headscale (`docker compose restart headscale`).
+
+regions:
+  999:
+    regionid: 999
+    regioncode: home
+    regionname: SecondDesk Home Relay
+    nodes:
+      - name: 999-stun1
+        regionid: 999
+        hostname: stun.cloudflare.com
+        stunonly: true
+        stunport: 3478
+      - name: 999-stun2
+        regionid: 999
+        hostname: stun.l.google.com
+        stunonly: true
+        stunport: 19302
+      - name: 999a
+        regionid: 999
+        hostname: __DOMAIN__
+        derpport: 443
+        stunport: -1

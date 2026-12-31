@@ -837,17 +837,25 @@ cmd_check() {
     info "[PASS] Secret file permissions (0600)"
   fi
 
-  # Compose hardening & port exposure check
+  # Compose hardening & port exposure check (TCP 443 only)
   if [[ -f "$COMPOSE_FILE" ]]; then
     if grep -Eq 'image:.*@sha256:[0-9a-f]{64}' "$COMPOSE_FILE" \
         && grep -Eq 'read_only:[[:space:]]*true' "$COMPOSE_FILE" \
         && grep -Eq 'no-new-privileges:true' "$COMPOSE_FILE" \
-        && ! grep -Eq '"(80|8080|9090|50443):' "$COMPOSE_FILE"; then
-      info "[PASS] Compose hardening and exposed ports (443/tcp, 3478/udp only)"
+        && grep -Fq '"443:8443/tcp"' "$COMPOSE_FILE" \
+        && ! grep -Eq '"(80|3478|8080|9090|50443):' "$COMPOSE_FILE"; then
+      info "[PASS] Compose hardening and exposed port (443/tcp only)"
     else
-      warn "[WARN] Review compose.yaml hardening (digest pin, read_only, no-new-privileges, ports)"
+      warn "[WARN] Review compose.yaml hardening (digest pin, read_only, no-new-privileges, 443/tcp only)"
       warns=$((warns + 1))
     fi
+  fi
+
+  if [[ -f "$SERVER_DIR/config/derp.yaml" ]]; then
+    info "[PASS] DERP map file present ($SERVER_DIR/config/derp.yaml)"
+  else
+    warn "[WARN] Missing $SERVER_DIR/config/derp.yaml. Run ./setup.sh to generate it."
+    warns=$((warns + 1))
   fi
 
   # TLS certificate AND LAN-to-public-domain TCP 443 hairpin check

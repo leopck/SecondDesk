@@ -1,5 +1,5 @@
 # Rendered by setup.sh from config.yaml.tmpl for Headscale v0.29.9.
-# Re-run ./setup.sh to change domain, email, or relay settings safely.
+# Re-run ./setup.sh to update domain or email safely without replacing keys or the database.
 
 server_url: https://__DOMAIN__
 
@@ -31,11 +31,16 @@ derp:
     region_name: "SecondDesk Home Relay"
     # Only allow devices registered on this server to use the relay.
     verify_clients: true
-    stun_listen_addr: "0.0.0.0:3478"
+    # Headscale requires a STUN bind address when embedded DERP is enabled;
+    # keep it on loopback because public STUN-only nodes in derp.yaml handle discovery.
+    stun_listen_addr: "127.0.0.1:3478"
     private_key_path: /var/lib/headscale/derp_server_private.key
-    automatically_add_embedded_derp_region: true
-    # Leave ipv4/ipv6 unset so clients resolve __DOMAIN__ via DNS (supports dynamic IP).
-__DERP_PUBLIC_BLOCK__
+    # derp.yaml defines region 999 with two public STUN-only nodes and this home relay.
+    automatically_add_embedded_derp_region: false
+  urls: []
+  paths:
+    - /etc/headscale/derp.yaml
+  auto_update_enabled: false
 
 disable_check_updates: true
 

@@ -7,17 +7,18 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVER_DIR="${SECONDDESK_SERVER_DIR:-$SCRIPT_DIR}"
 TEMPLATE_FILE="$SCRIPT_DIR/config.yaml.tmpl"
+DERP_TEMPLATE_FILE="$SCRIPT_DIR/derp.yaml.tmpl"
 POLICY_SRC="$SCRIPT_DIR/policy.hujson"
 COMPOSE_FILE="$SERVER_DIR/compose.yaml"
 DEFAULT_ACME_URL="https://acme-v02.api.letsencrypt.org/directory"
 
 DOMAIN=""
 EMAIL=""
-OWN_RELAY_ONLY=0
 ACME_URL="$DEFAULT_ACME_URL"
 NO_START=0
 SKIP_NET_CHECKS=0
 RESET_POLICY=0
+RESET_DERP=0
 
 usage() {
   cat <<'EOF'
@@ -28,9 +29,9 @@ Required:
   --email <address>      Email for Let's Encrypt certificate notices
 
 Options:
-  --own-relay-only       Disable Tailscale's public relay list and use only your home relay.
   --acme-url <url>       Override ACME directory URL (default: Let's Encrypt production)
   --reset-policy         Overwrite config/policy.hujson with the default least-access policy
+  --reset-derp           Overwrite config/derp.yaml with the default STUN + home relay map
   --skip-network-checks  Skip DNS, public IP, and shared-IP (CGNAT) checks
   --no-start             Generate files without starting Docker
   -h, --help             Show this help text
@@ -175,7 +176,7 @@ print_cgnat_alternatives() {
 Outside phones cannot reach this server through a shared IP (CGNAT) or double NAT.
 Alternatives:
   1. Ask your internet provider for your own public IPv4 address (opt out of CGNAT).
-  2. Use IPv6 if your provider gives a public IPv6 prefix and your router allows TCP 443 and UDP 3478.
+  2. Use IPv6 if your provider gives a public IPv6 prefix and your router allows inbound TCP 443.
   3. Run these same server/ files on a small Linux cloud server (VPS) with its own public IP.
   4. Use Tailscale's hosted service instead of self-hosting Headscale.
 EOF
@@ -227,7 +228,7 @@ check_network_reachability() {
     warn "Shared public IP (CGNAT) or double NAT detected: router WAN is $wan_ip, public IP is $pub_ip."
     print_cgnat_alternatives
   else
-    info "OK: router WAN IP matches public IP ($pub_ip). Forward TCP 443 and UDP 3478 to this machine."
+    info "OK: router WAN IP matches public IP ($pub_ip). Forward TCP 443 to this machine."
   fi
 }
 
@@ -239,48 +240,38 @@ check_port_conflicts() {
   if ss -H -ltn 'sport = :443' 2>/dev/null | grep -q .; then
     die "TCP port 443 is already in use by another program. Stop it before running ./setup.sh."
   fi
-  if ss -H -lun 'sport = :3478' 2>/dev/null | grep -q .; then
-    die "UDP port 3478 is already in use by another program. Stop it before running ./setup.sh."
-  fi
 }
 
 render_config() {
-  local domain="$1" email="$2" acme_url="$3" own_relay="$4" out_file="$5"
-  local derp_block tmp_file
-  if (( own_relay == 1 )); then
-    derp_block="  # --own-relay-only: Tailscale's public relay list is disabled.
-  urls: []
-  paths: []
-  auto_update_enabled: false"
-  else
-    derp_block="  # Default: keep Tailscale's public relay list for address discovery (avoids
-  # home router hairpin issues) and as an encrypted fallback.
-  urls:
-    - https://controlplane.tailscale.com/derpmap/default
-  paths: []
-  auto_update_enabled: true
-  update_frequency: 3h"
-  fi
-
+  local domain="$1" email="$2" acme_url="$3" out_file="$4" tmp_file
   tmp_file="$(mktemp "$SERVER_DIR/config/.config.yaml.XXXXXX")"
   trap 'rm -f "$tmp_file"' RETURN
   while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" == "__DERP_PUBLIC_BLOCK__" ]]; then
-      printf '%s\n' "$derp_block"
-    else
-      line="${line//__DOMAIN__/$domain}"
-      line="${line//__EMAIL__/$email}"
-      line="${line//__ACME_URL__/$acme_url}"
-      printf '%s\n' "$line"
-    fi
+    line="${line//__DOMAIN__/$domain}"
+    line="${line//__EMAIL__/$email}"
+    line="${line//__ACME_URL__/$acme_url}"
+    printf '%s\n' "$line"
   done < "$TEMPLATE_FILE" > "$tmp_file"
   chmod 640 "$tmp_file"
   mv -f "$tmp_file" "$out_file"
   trap - RETURN
 }
 
+render_derp() {
+  local domain="$1" out_file="$2" tmp_file
+  tmp_file="$(mktemp "$SERVER_DIR/config/.derp.yaml.XXXXXX")"
+  trap 'rm -f "$tmp_file"' RETURN
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line//__DOMAIN__/$domain}"
+    printf '%s\n' "$line"
+  done < "$DERP_TEMPLATE_FILE" > "$tmp_file"
+  chmod 640 "$tmp_file"
+  mv -f "$tmp_file" "$out_file"
+  trap - RETURN
+}
+
 write_env_file() {
-  local uid="$1" gid="$2" domain="$3" own_relay="$4" tmp_env
+  local uid="$1" gid="$2" domain="$3" tmp_env
   tmp_env="$(mktemp "$SERVER_DIR/.env.XXXXXX")"
   trap 'rm -f "$tmp_env"' RETURN
   (
@@ -289,7 +280,6 @@ write_env_file() {
 HEADSCALE_UID=${uid}
 HEADSCALE_GID=${gid}
 SECONDDESK_DOMAIN=${domain}
-SECONDDESK_OWN_RELAY_ONLY=${own_relay}
 EOF
   )
   chmod 600 "$tmp_env"
@@ -317,9 +307,9 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --domain) [[ $# -ge 2 ]] || die "--domain needs a value."; DOMAIN="$2"; shift 2 ;;
     --email) [[ $# -ge 2 ]] || die "--email needs a value."; EMAIL="$2"; shift 2 ;;
-    --own-relay-only) OWN_RELAY_ONLY=1; shift ;;
     --acme-url) [[ $# -ge 2 ]] || die "--acme-url needs a value."; ACME_URL="$2"; shift 2 ;;
     --reset-policy) RESET_POLICY=1; shift ;;
+    --reset-derp) RESET_DERP=1; shift ;;
     --skip-network-checks) SKIP_NET_CHECKS=1; shift ;;
     --no-start) NO_START=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -330,6 +320,7 @@ done
 [[ -n "$DOMAIN" ]] || die "Missing --domain. Example: ./setup.sh --domain desk.example.com --email you@example.com"
 [[ -n "$EMAIL" ]] || die "Missing --email. Example: ./setup.sh --domain desk.example.com --email you@example.com"
 [[ -f "$TEMPLATE_FILE" ]] || die "Missing template file: $TEMPLATE_FILE"
+[[ -f "$DERP_TEMPLATE_FILE" ]] || die "Missing DERP template file: $DERP_TEMPLATE_FILE"
 [[ -f "$POLICY_SRC" ]] || die "Missing policy file: $POLICY_SRC"
 
 validate_domain "$DOMAIN"
@@ -351,7 +342,14 @@ mkdir -p "$SERVER_DIR/config" "$SERVER_DIR/data/cache"
 chmod 750 "$SERVER_DIR/config"
 chmod 700 "$SERVER_DIR/data" "$SERVER_DIR/data/cache"
 
-render_config "$DOMAIN" "$EMAIL" "$ACME_URL" "$OWN_RELAY_ONLY" "$SERVER_DIR/config/config.yaml"
+render_config "$DOMAIN" "$EMAIL" "$ACME_URL" "$SERVER_DIR/config/config.yaml"
+
+if [[ ! -f "$SERVER_DIR/config/derp.yaml" || "$RESET_DERP" -eq 1 ]] \
+    || ! grep -Fq "hostname: ${DOMAIN}" "$SERVER_DIR/config/derp.yaml"; then
+  render_derp "$DOMAIN" "$SERVER_DIR/config/derp.yaml"
+else
+  info "Keeping existing $SERVER_DIR/config/derp.yaml (pass --reset-derp to overwrite)."
+fi
 
 if [[ ! -f "$SERVER_DIR/config/policy.hujson" || "$RESET_POLICY" -eq 1 ]]; then
   cp "$POLICY_SRC" "$SERVER_DIR/config/policy.hujson"
@@ -360,23 +358,10 @@ else
   info "Keeping existing $SERVER_DIR/config/policy.hujson (pass --reset-policy to overwrite)."
 fi
 
-write_env_file "$RUN_UID" "$RUN_GID" "$DOMAIN" "$OWN_RELAY_ONLY"
+write_env_file "$RUN_UID" "$RUN_GID" "$DOMAIN"
 tighten_secret_permissions
 if (( $(id -u) == 0 )); then
   chown -R "${RUN_UID}:${RUN_GID}" "$SERVER_DIR/config" "$SERVER_DIR/data"
-fi
-
-if (( OWN_RELAY_ONLY == 1 )); then
-  info ""
-  info "Relay mode: own relay only (--own-relay-only)."
-  warn "Tailscale's public relay list is off. Devices on your home LAN may not learn their"
-  warn "public IP through a home router without hairpin NAT, so outside connections can"
-  warn "fall back to your home relay. Rerun without --own-relay-only to restore the default."
-else
-  info ""
-  info "Relay mode: home relay + Tailscale public relay list (default)."
-  info "This avoids the home router hairpin trap so direct connections succeed more often."
-  info "Traffic stays end-to-end encrypted; public relays see only device IPs and timing."
 fi
 
 if (( SKIP_NET_CHECKS == 0 )); then
@@ -413,7 +398,7 @@ done
 if (( healthy == 0 )); then
   warn "Headscale did not become healthy within 30 seconds. Recent logs:"
   docker compose -f "$COMPOSE_FILE" --env-file "$SERVER_DIR/.env" logs --tail 40 headscale >&2 || true
-  die "Startup failed. Check DNS for $DOMAIN, port forwards (TCP 443, UDP 3478), and logs above."
+  die "Startup failed. Check DNS for $DOMAIN, router port forward (TCP 443), and logs above."
 fi
 
 for u in admin viewer; do

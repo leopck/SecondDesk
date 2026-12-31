@@ -1,10 +1,9 @@
 # SecondDesk home server (Headscale v0.29.9 with embedded DERP relay).
 # Supports linux/amd64 and linux/arm64 via the pinned multi-arch OCI index digest.
 #
-# Exposed ports:
-#   - 443/tcp  : Control server, TLS-ALPN-01 certificates, and embedded DERP relay
-#   - 3478/udp : STUN address discovery
-# Metrics (9090) and gRPC (50443) stay on container loopback only and are never published.
+# Exposed port (one port only):
+#   - 443/tcp : Control server, TLS-ALPN-01 certificates, and home DERP relay
+# STUN, metrics (9090), and gRPC (50443) stay on container loopback and are never published.
 
 services:
   headscale:
@@ -25,7 +24,6 @@ services:
       # Host port 443 forwards to container port 8443 so Headscale runs non-root
       # with zero added Linux capabilities (no CAP_NET_BIND_SERVICE required).
       - "443:8443/tcp"
-      - "3478:3478/udp"
     volumes:
       - ./config:/etc/headscale:ro
       - ./data:/var/lib/headscale:rw
