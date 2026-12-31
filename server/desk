@@ -7,8 +7,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVER_DIR="${SECONDDESK_SERVER_DIR:-$SCRIPT_DIR}"
 COMPOSE_FILE="$SERVER_DIR/compose.yaml"
 ENV_FILE="$SERVER_DIR/.env"
+LABELS_FILE="$SERVER_DIR/data/device-labels.tsv"
 PINNED_VERSION="v0.29.9"
 EXPIRY_WARN_DAYS=14
+
+# State tracked by the EXIT/INT/TERM recovery trap so Headscale never stays stopped.
+_DESK_NEEDS_START=0
+_DESK_ROLLBACK_DIR=""
+_DESK_PARTIAL_BACKUP=""
 
 die() { printf 'Error: %s\n' "$1" >&2; exit 1; }
 warn() { printf 'Warning: %s\n' "$1" >&2; }
@@ -19,13 +25,13 @@ usage() {
 Usage: ./desk <command> [args]
 
 Commands:
-  add <phone|laptop|pc> "<name>"   Create a one-time key (1 hour, single use) for a device
-  list                             List devices, roles, IPs, and key expiry dates
-  remove <name-or-id>              Remove a device from the VPN immediately
-  backup [file.tar.gz]             Save keys, database, and config to a mode-0600 archive
+  add <phone|laptop|pc> "<label>"  Create a one-time key (1 hour, single use) and save its label
+  list                             List devices, labels, roles, IPs, and key expiry dates
+  remove <label-or-name-or-id>     Remove a device immediately and revoke unused keys for its label
+  backup [file.tar.gz]             Save keys, labels, database, and config to a mode-0600 archive
   restore <file.tar.gz>            Restore from a backup archive with automatic rollback on error
   update [--apply]                 Show update steps, or apply a pinned compose.yaml update
-  check                            Run health, config, policy, permission, and expiry checks
+  check                            Run health, config, policy, permission, hairpin, and expiry checks
   help                             Show this help text
 EOF
 }
@@ -36,9 +42,65 @@ is_direct_mode() {
 
 dc() {
   local args=(-f "$COMPOSE_FILE")
-  [[ -f "$ENV_FILE" ]] && args+=(--env-file "$ENV_FILE")
+  if [[ -f "$ENV_FILE" ]]; then
+    args+=(--env-file "$ENV_FILE")
+  fi
   docker compose "${args[@]}" "$@"
 }
+
+service_is_running() {
+  if is_direct_mode; then
+    if [[ -n "${DESK_STOP_CMD:-}" ]]; then
+      return 0
+    fi
+    return 1
+  fi
+  [[ -n "$(dc ps -q headscale 2>/dev/null || true)" ]]
+}
+
+service_stop() {
+  if is_direct_mode; then
+    if [[ -n "${DESK_STOP_CMD:-}" ]]; then
+      "$DESK_STOP_CMD"
+    fi
+  else
+    dc stop headscale >/dev/null
+  fi
+}
+
+service_start() {
+  if is_direct_mode; then
+    if [[ -n "${DESK_START_CMD:-}" ]]; then
+      "$DESK_START_CMD"
+    fi
+  else
+    dc start headscale >/dev/null
+  fi
+}
+
+_desk_cleanup() {
+  local rc=$?
+  set +e
+  if [[ -n "$_DESK_PARTIAL_BACKUP" && -f "$_DESK_PARTIAL_BACKUP" ]]; then
+    rm -f "$_DESK_PARTIAL_BACKUP"
+    _DESK_PARTIAL_BACKUP=""
+  fi
+  if [[ -n "$_DESK_ROLLBACK_DIR" && -d "$_DESK_ROLLBACK_DIR" ]]; then
+    warn "Restore did not finish; rolling back to previous server state..."
+    rm -rf "$SERVER_DIR/config" "$SERVER_DIR/data"
+    if [[ -d "$_DESK_ROLLBACK_DIR/config" ]]; then mv "$_DESK_ROLLBACK_DIR/config" "$SERVER_DIR/config"; fi
+    if [[ -d "$_DESK_ROLLBACK_DIR/data" ]]; then mv "$_DESK_ROLLBACK_DIR/data" "$SERVER_DIR/data"; fi
+    if [[ -f "$_DESK_ROLLBACK_DIR/.env" ]]; then mv "$_DESK_ROLLBACK_DIR/.env" "$ENV_FILE"; fi
+    rm -rf "$_DESK_ROLLBACK_DIR"
+    _DESK_ROLLBACK_DIR=""
+  fi
+  if (( _DESK_NEEDS_START == 1 )); then
+    _DESK_NEEDS_START=0
+    service_start || warn "Failed to restart Headscale during cleanup."
+  fi
+  return "$rc"
+}
+trap _desk_cleanup EXIT INT TERM
 
 hs() {
   if is_direct_mode; then
@@ -61,7 +123,9 @@ get_server_url() {
   elif [[ -f "$ENV_FILE" ]]; then
     local d
     d="$(awk -F= '/^SECONDDESK_DOMAIN=/ {print $2; exit}' "$ENV_FILE")"
-    [[ -n "$d" ]] && printf 'https://%s' "$d"
+    if [[ -n "$d" ]]; then
+      printf 'https://%s' "$d"
+    fi
   fi
 }
 
@@ -82,8 +146,7 @@ ensure_user_id() {
     uid="$(printf '%s' "$users_json" | python3 -c '
 import json, sys
 target = sys.argv[1]
-data = json.load(sys.stdin) or []
-for u in data:
+for u in (json.load(sys.stdin) or []):
     if u.get("name") == target:
         print(u.get("id", ""))
         break
@@ -99,8 +162,7 @@ for u in data:
       uid="$(printf '%s' "$users_json" | python3 -c '
 import json, sys
 target = sys.argv[1]
-data = json.load(sys.stdin) or []
-for u in data:
+for u in (json.load(sys.stdin) or []):
     if u.get("name") == target:
         print(u.get("id", ""))
         break
@@ -113,9 +175,38 @@ for u in data:
   printf '%s' "$uid"
 }
 
+save_device_label() {
+  local pak_id="$1" kind="$2" label="$3"
+  mkdir -p "$(dirname "$LABELS_FILE")"
+  (
+    umask 077
+    printf '%s\t%s\t%s\n' "$pak_id" "$kind" "$label" >> "$LABELS_FILE"
+  )
+  chmod 600 "$LABELS_FILE"
+}
+
+prune_label_ids() {
+  [[ -f "$LABELS_FILE" ]] || return 0
+  local tmp_file
+  tmp_file="$(mktemp "$(dirname "$LABELS_FILE")/.labels.XXXXXX")"
+  python3 -c '
+import sys
+src, dst = sys.argv[1], sys.argv[2]
+drop = set(sys.argv[3:])
+with open(src, encoding="utf-8") as fh, open(dst, "w", encoding="utf-8") as out:
+    for line in fh:
+        parts = line.rstrip("\n").split("\t")
+        if parts and parts[0] in drop:
+            continue
+        out.write(line)
+' "$LABELS_FILE" "$tmp_file" "$@"
+  chmod 600 "$tmp_file"
+  mv -f "$tmp_file" "$LABELS_FILE"
+}
+
 cmd_add() {
   [[ $# -eq 2 ]] || die "Usage: ./desk add <phone|laptop|pc> \"<Device Name>\""
-  local kind="$1" label="$2" server_url key_json key_val viewer_id
+  local kind="$1" label="$2" server_url key_json key_val pak_id viewer_id
   case "$kind" in
     phone|laptop|pc) ;;
     *) die "Unknown device kind '$kind'. Use: phone, laptop, or pc." ;;
@@ -124,14 +215,13 @@ cmd_add() {
   if [[ -z "$label" || "${#label}" -gt 63 ]]; then
     die "Device name must be 1 to 63 characters."
   fi
-  if [[ "$label" =~ [[:cntrl:]] ]]; then
-    die "Device name must not contain control characters."
+  if [[ "$label" =~ [[:cntrl:]] ]] || [[ "$label" == *$'\t'* ]]; then
+    die "Device name must not contain tabs or control characters."
   fi
 
   server_url="$(get_server_url)"
   [[ -n "$server_url" ]] || die "Server is not configured yet. Run ./setup.sh first."
 
-  # Ensure both core users exist before issuing keys.
   ensure_user_id "admin" >/dev/null
   viewer_id="$(ensure_user_id "viewer")"
 
@@ -143,11 +233,15 @@ cmd_add() {
   fi
 
   if [[ "$(json_tool)" == "python3" ]]; then
+    pak_id="$(printf '%s' "$key_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')"
     key_val="$(printf '%s' "$key_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("key",""))')"
   else
+    pak_id="$(printf '%s' "$key_json" | jq -r '.id // empty')"
     key_val="$(printf '%s' "$key_json" | jq -r '.key // empty')"
   fi
-  [[ -n "$key_val" ]] || die "Headscale did not return a pre-auth key."
+  [[ -n "$key_val" && -n "$pak_id" ]] || die "Headscale did not return a valid pre-auth key."
+
+  save_device_label "$pak_id" "$kind" "$label"
 
   printf '\n'
   if [[ "$kind" == "pc" ]]; then
@@ -180,8 +274,9 @@ EOF
       cat <<'EOF'
 
 On your laptop:
-  - Windows: open SecondDesk -> Computers -> "Use away from home", and paste both values.
-  - Linux / macOS: save the key to a mode-0600 temp file and run:
+  - Windows: open SecondDesk -> "This PC" -> "Away from home" -> paste both values -> Join.
+    (The same tab joins a laptop as a viewer.)
+  - Linux / macOS: save the key to a mode-0600 file and run:
       tailscale up --login-server=<Server address> --auth-key=file:<key-file> \
         --accept-dns=true --accept-routes=false --timeout=30s
 EOF
@@ -190,8 +285,8 @@ EOF
       cat <<'EOF'
 
 On the PC that shares its screen:
-  - Windows: open SecondDesk -> "Use away from home", and paste both values.
-  - Linux: save the key to a mode-0600 temp file and run:
+  - Windows: open SecondDesk -> "This PC" -> "Away from home" -> paste both values -> Join.
+  - Linux: save the key to a mode-0600 file and run:
       tailscale up --login-server=<Server address> --auth-key=file:<key-file> \
         --accept-dns=true --accept-routes=false --timeout=30s
 EOF
@@ -200,10 +295,20 @@ EOF
 }
 
 format_nodes_python() {
-  python3 - "$EXPIRY_WARN_DAYS" <<'PY'
-import datetime, json, sys
+  python3 -c '
+import datetime, json, os, sys
 
 warn_days = int(sys.argv[1])
+labels_path = sys.argv[2]
+
+labels_by_pak = {}
+if os.path.isfile(labels_path):
+    with open(labels_path, encoding="utf-8") as fh:
+        for line in fh:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 3:
+                labels_by_pak[parts[0]] = (parts[1], parts[2])
+
 nodes = json.load(sys.stdin) or []
 if not nodes:
     print("No devices registered yet. Add one with: ./desk add pc \"Home PC\"")
@@ -215,13 +320,18 @@ warnings = []
 
 for n in nodes:
     nid = str(n.get("id", ""))
-    name = n.get("given_name") or n.get("name") or "(unnamed)"
+    hostname = n.get("given_name") or n.get("name") or "(unnamed)"
+    pak_id = str((n.get("pre_auth_key") or {}).get("id") or "")
+    kind, label = labels_by_pak.get(pak_id, ("", ""))
+    display_label = label or hostname
+    renew_kind = kind if kind in ("phone", "laptop") else "phone"
+
     tags = n.get("tags") or []
     user_name = (n.get("user") or {}).get("name") or ""
     if "tag:host" in tags:
         role = "pc (host)"
     elif user_name == "viewer":
-        role = "viewer"
+        role = kind if kind in ("phone", "laptop") else "viewer"
     elif tags:
         role = ",".join(tags)
     else:
@@ -239,25 +349,25 @@ for n in nodes:
         delta_days = int((exp_dt - now).total_seconds() // 86400)
         date_s = exp_dt.strftime("%Y-%m-%d")
         if exp_dt <= now:
-            exp_str = f"EXPIRED ({date_s})"
+            exp_str = "EXPIRED (%s)" % date_s
             warnings.append(
-                f"WARNING: '{name}' (ID {nid}) key EXPIRED on {date_s}. "
-                f"Renew it with: ./desk add phone \"{name}\"  (or laptop)"
+                "WARNING: \x27%s\x27 (ID %s) key EXPIRED on %s. "
+                "Renew it with: ./desk add %s \"%s\"" % (display_label, nid, date_s, renew_kind, display_label)
             )
         elif delta_days <= warn_days:
-            exp_str = f"{date_s} (in {delta_days}d - SOON)"
+            exp_str = "%s (in %dd - SOON)" % (date_s, delta_days)
             warnings.append(
-                f"WARNING: '{name}' (ID {nid}) expires in {delta_days} day(s) on {date_s}. "
-                f"Renew it with: ./desk add phone \"{name}\"  (or laptop)"
+                "WARNING: \x27%s\x27 (ID %s) expires in %d day(s) on %s. "
+                "Renew it with: ./desk add %s \"%s\"" % (display_label, nid, delta_days, date_s, renew_kind, display_label)
             )
         else:
-            exp_str = f"{date_s} (in {delta_days}d)"
+            exp_str = "%s (in %dd)" % (date_s, delta_days)
 
-    rows.append((nid, name, role, ipv4, online, exp_str))
+    rows.append((nid, display_label, hostname, role, ipv4, online, exp_str))
 
-headers = ("ID", "NAME", "ROLE", "TAILNET IP", "STATUS", "KEY EXPIRES")
+headers = ("ID", "LABEL", "HOSTNAME", "ROLE", "TAILNET IP", "STATUS", "KEY EXPIRES")
 widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
-fmt = "  ".join(f"{{:<{w}}}" for w in widths)
+fmt = "  ".join("{:<%d}" % w for w in widths)
 print(fmt.format(*headers))
 print(fmt.format(*("-" * w for w in widths)))
 for r in rows:
@@ -267,34 +377,45 @@ if warnings:
     print("")
     for w in warnings:
         print(w)
-PY
+' "$EXPIRY_WARN_DAYS" "$LABELS_FILE"
 }
 
 format_nodes_jq() {
-  local now_s warn_s
+  local now_s warn_s labels_json="{}"
   now_s="$(date -u +%s)"
   warn_s=$(( EXPIRY_WARN_DAYS * 86400 ))
-  jq -r --argjson now "$now_s" --argjson warn "$warn_s" '
+  if [[ -f "$LABELS_FILE" ]]; then
+    labels_json="$(jq -Rn '[inputs | split("\t") | select(length >= 3) | {(.[0]): {kind: .[1], label: .[2]}}] | add // {}' < "$LABELS_FILE")"
+  fi
+  jq -r --argjson now "$now_s" --argjson warn "$warn_s" --argjson labels "$labels_json" '
     if length == 0 then
       "No devices registered yet. Add one with: ./desk add pc \"Home PC\""
     else
-      (["ID","NAME","ROLE","TAILNET IP","STATUS","KEY EXPIRES"] | @tsv),
-      (.[] | [
-        (.id | tostring),
-        (.given_name // .name // "(unnamed)"),
-        (if ((.tags // []) | index("tag:host")) then "pc (host)" elif (.user.name // "") == "viewer" then "viewer" else (.user.name // "-") end),
-        ((.ip_addresses // []) | map(select(contains("."))) | .[0] // "-"),
-        (if .online then "online" else "offline" end),
-        (if (.expiry.seconds // 0) == 0 then "never"
-         elif .expiry.seconds <= $now then "EXPIRED (" + (.expiry.seconds | strftime("%Y-%m-%d")) + ")"
-         elif (.expiry.seconds - $now) <= $warn then (.expiry.seconds | strftime("%Y-%m-%d")) + " (in " + (((.expiry.seconds - $now) / 86400) | floor | tostring) + "d - SOON)"
-         else (.expiry.seconds | strftime("%Y-%m-%d")) + " (in " + (((.expiry.seconds - $now) / 86400) | floor | tostring) + "d)" end)
-      ] | @tsv),
+      (["ID","LABEL","HOSTNAME","ROLE","TAILNET IP","STATUS","KEY EXPIRES"] | @tsv),
+      (.[] |
+        ((.pre_auth_key.id // "") | tostring) as $pid |
+        ($labels[$pid].label // .given_name // .name // "(unnamed)") as $lbl |
+        ($labels[$pid].kind // "phone") as $kind |
+        [
+          (.id | tostring),
+          $lbl,
+          (.given_name // .name // "(unnamed)"),
+          (if ((.tags // []) | index("tag:host")) then "pc (host)" elif (.user.name // "") == "viewer" then (if ($kind == "phone" or $kind == "laptop") then $kind else "viewer" end) else (.user.name // "-") end),
+          ((.ip_addresses // []) | map(select(contains("."))) | .[0] // "-"),
+          (if .online then "online" else "offline" end),
+          (if (.expiry.seconds // 0) == 0 then "never"
+           elif .expiry.seconds <= $now then "EXPIRED (" + (.expiry.seconds | strftime("%Y-%m-%d")) + ")"
+           elif (.expiry.seconds - $now) <= $warn then (.expiry.seconds | strftime("%Y-%m-%d")) + " (in " + (((.expiry.seconds - $now) / 86400) | floor | tostring) + "d - SOON)"
+           else (.expiry.seconds | strftime("%Y-%m-%d")) + " (in " + (((.expiry.seconds - $now) / 86400) | floor | tostring) + "d)" end)
+        ] | @tsv),
       (
         [ .[] | select((.expiry.seconds // 0) > 0 and (.expiry.seconds - $now) <= $warn) |
-          "WARNING: \u0027" + (.given_name // .name) + "\u0027 (ID " + (.id|tostring) + ") " +
+          ((.pre_auth_key.id // "") | tostring) as $pid |
+          ($labels[$pid].label // .given_name // .name) as $lbl |
+          ($labels[$pid].kind // "phone") as $kind |
+          "WARNING: \u0027" + $lbl + "\u0027 (ID " + (.id|tostring) + ") " +
           (if .expiry.seconds <= $now then "key EXPIRED" else "expires in " + (((.expiry.seconds - $now) / 86400) | floor | tostring) + " day(s)" end) +
-          " on " + (.expiry.seconds | strftime("%Y-%m-%d")) + ". Renew it with: ./desk add phone \"" + (.given_name // .name) + "\" (or laptop)"
+          " on " + (.expiry.seconds | strftime("%Y-%m-%d")) + ". Renew it with: ./desk add " + (if ($kind == "phone" or $kind == "laptop") then $kind else "phone" end) + " \"" + $lbl + "\""
         ] | if length > 0 then "", .[] else empty end
       )
     end
@@ -312,88 +433,171 @@ cmd_list() {
 }
 
 cmd_remove() {
-  [[ $# -eq 1 ]] || die "Usage: ./desk remove <device-name-or-id>"
-  local target="$1" nodes_json matches count node_id node_name
-
+  [[ $# -eq 1 ]] || die "Usage: ./desk remove <label-or-name-or-id>"
+  local target="$1" nodes_json paks_json resolution status
   nodes_json="$(hs nodes list -o json)"
-  if [[ "$(json_tool)" == "python3" ]]; then
-    matches="$(printf '%s' "$nodes_json" | python3 -c '
-import json, sys
-q = sys.argv[1]
-nodes = json.load(sys.stdin) or []
-out = []
+  paks_json="$(hs preauthkeys list -o json 2>/dev/null || printf '[]')"
+
+  # Resolve target against nodes (by ID, saved label, given_name, or hostname)
+  # AND against unused pre-auth keys associated with that label.
+  resolution="$(python3 -c '
+import json, os, sys
+
+target = sys.argv[1]
+labels_path = sys.argv[2]
+nodes = json.loads(sys.argv[3] or "[]") or []
+paks = json.loads(sys.argv[4] or "[]") or []
+
+labels_by_pak = {}
+paks_by_label = {}
+if os.path.isfile(labels_path):
+    with open(labels_path, encoding="utf-8") as fh:
+        for line in fh:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 3:
+                pid, kind, lbl = parts[0], parts[1], parts[2]
+                labels_by_pak[pid] = (kind, lbl)
+                paks_by_label.setdefault(lbl, []).append(pid)
+
+pak_map = {str(p.get("id", "")): p for p in paks}
+
+node_matches = []
 for n in nodes:
     nid = str(n.get("id", ""))
     gn = n.get("given_name") or ""
     nm = n.get("name") or ""
-    if q == nid or q == gn or q == nm:
-        out.append(f"{nid}\t{gn or nm}")
-print("\n".join(out))
-' "$target")"
-  else
-    matches="$(printf '%s' "$nodes_json" | jq -r --arg q "$target" '
-      .[] | select((.id | tostring) == $q or (.given_name // "") == $q or (.name // "") == $q)
-      | "\(.id)\t\(.given_name // .name)"
-    ')"
-  fi
+    pid = str((n.get("pre_auth_key") or {}).get("id") or "")
+    lbl = labels_by_pak.get(pid, ("", ""))[1]
+    if target in (nid, lbl, gn, nm):
+        node_matches.append((nid, lbl or gn or nm, gn or nm, pid, lbl))
 
-  if [[ -z "$matches" ]]; then
-    die "No device named or numbered '$target' found. Run './desk list' to see devices."
-  fi
+if len(node_matches) > 1:
+    print("AMBIGUOUS")
+    for nid, dlbl, hn, _, _ in node_matches:
+        print("%s\t%s\t%s" % (nid, dlbl, hn))
+    sys.exit(0)
 
-  count="$(printf '%s\n' "$matches" | wc -l | tr -d ' ')"
-  if (( count > 1 )); then
-    warn "More than one device matches '$target':"
-    printf '%s\n' "$matches" >&2
-    die "Pass the numeric ID instead, for example: ./desk remove $(printf '%s\n' "$matches" | head -n 1 | cut -f1)"
-  fi
+# Collect unused pre-auth keys matching the target label (or the matched node label)
+label_to_clean = target
+if len(node_matches) == 1 and node_matches[0][4]:
+    label_to_clean = node_matches[0][4]
 
-  node_id="$(printf '%s' "$matches" | cut -f1)"
-  node_name="$(printf '%s' "$matches" | cut -f2)"
+unused_paks = []
+for pid in paks_by_label.get(label_to_clean, []):
+    p = pak_map.get(pid)
+    if p is not None and not p.get("used", False):
+        unused_paks.append(pid)
 
-  hs nodes delete --identifier "$node_id" --force
-  info "Removed '$node_name' (ID $node_id) from the VPN immediately."
-  info "If this device was lost or stolen, also unpair it in Sunshine on your PC:"
-  info "  Open https://127.0.0.1:47990 -> PIN -> Unpair."
+if len(node_matches) == 1:
+    nid, dlbl, hn, used_pid, _ = node_matches[0]
+    drop_ids = list(unused_paks)
+    if used_pid:
+        drop_ids.append(used_pid)
+    print("NODE\t%s\t%s\t%s\t%s" % (nid, dlbl, ",".join(unused_paks), ",".join(drop_ids)))
+elif unused_paks:
+    print("KEYS_ONLY\t%s\t%s" % (label_to_clean, ",".join(unused_paks)))
+else:
+    print("NONE")
+' "$target" "$LABELS_FILE" "$nodes_json" "$paks_json")"
+
+  status="$(printf '%s\n' "$resolution" | head -n 1 | cut -f1)"
+  case "$status" in
+    NONE)
+      die "No device or unused key matching '$target' found. Run './desk list' to see devices."
+      ;;
+    AMBIGUOUS)
+      warn "More than one device matches '$target':"
+      printf '%s\n' "$resolution" | tail -n +2 | while IFS=$'\t' read -r mid mlbl mhn; do
+        printf '  ID %s  label="%s"  hostname="%s"\n' "$mid" "$mlbl" "$mhn" >&2
+      done
+      die "Refusing to act on an ambiguous name. Pass the numeric ID instead (for example: ./desk remove <ID>)."
+      ;;
+    NODE)
+      local node_id node_lbl unused_csv drop_csv pid
+      IFS=$'\t' read -r _ node_id node_lbl unused_csv drop_csv <<< "$resolution"
+      hs nodes delete --identifier "$node_id" --force
+      info "Removed '$node_lbl' (ID $node_id) from the VPN immediately."
+      if [[ -n "$unused_csv" ]]; then
+        IFS=',' read -r -a unused_arr <<< "$unused_csv"
+        for pid in "${unused_arr[@]}"; do
+          hs preauthkeys expire --id "$pid" >/dev/null 2>&1 || true
+          hs preauthkeys delete --id "$pid" >/dev/null 2>&1 || true
+        done
+        info "Revoked ${#unused_arr[@]} unused one-time key(s) for '$node_lbl'."
+      fi
+      if [[ -n "$drop_csv" ]]; then
+        IFS=',' read -r -a drop_arr <<< "$drop_csv"
+        prune_label_ids "${drop_arr[@]}"
+      fi
+      info "If this device was lost or stolen, also unpair it in Sunshine on your PC:"
+      info "  Open https://127.0.0.1:47990 -> PIN -> Unpair."
+      ;;
+    KEYS_ONLY)
+      local lbl unused_csv pid
+      IFS=$'\t' read -r _ lbl unused_csv <<< "$resolution"
+      IFS=',' read -r -a unused_arr <<< "$unused_csv"
+      for pid in "${unused_arr[@]}"; do
+        hs preauthkeys expire --id "$pid" >/dev/null 2>&1 || true
+        hs preauthkeys delete --id "$pid" >/dev/null 2>&1 || true
+      done
+      prune_label_ids "${unused_arr[@]}"
+      info "Revoked ${#unused_arr[@]} unused one-time key(s) for '$lbl' (no joined device found)."
+      ;;
+    *)
+      die "Unexpected resolution error for '$target'."
+      ;;
+  esac
 }
 
 cmd_backup() {
-  local ts out_file was_running=0
+  local ts out_file out_dir tmp_out
   ts="$(date -u +%Y%m%d-%H%M%SZ)"
   out_file="${1:-$SERVER_DIR/backups/seconddesk-backup-${ts}.tar.gz}"
-  mkdir -p "$(dirname "$out_file")"
+  out_dir="$(dirname "$out_file")"
 
   [[ -d "$SERVER_DIR/config" && -d "$SERVER_DIR/data" ]] \
     || die "No config/ or data/ directory found in $SERVER_DIR. Run ./setup.sh first."
 
-  if ! is_direct_mode; then
-    if [[ -n "$(dc ps -q headscale 2>/dev/null || true)" ]]; then
-      was_running=1
-      info "Pausing Headscale briefly so SQLite flushes cleanly..."
-      dc stop headscale >/dev/null
-    fi
+  mkdir -p "$out_dir"
+  [[ -w "$out_dir" ]] || die "Backup destination directory is not writable: $out_dir"
+  if [[ -e "$out_file" && ! -w "$out_file" ]]; then
+    die "Backup destination is not writable: $out_file"
   fi
 
-  restart_after_backup() {
-    if (( was_running == 1 )); then
-      dc start headscale >/dev/null || warn "Failed to restart Headscale after backup."
-    fi
-  }
-  trap restart_after_backup RETURN
+  if service_is_running; then
+    info "Pausing Headscale briefly so SQLite flushes cleanly..."
+    service_stop
+    # Mark restart required immediately so EXIT/INT/TERM trap ALWAYS brings Headscale back.
+    _DESK_NEEDS_START=1
+  fi
 
   local items=(config data)
-  [[ -f "$ENV_FILE" ]] && items+=(.env)
+  if [[ -f "$ENV_FILE" ]]; then
+    items+=(.env)
+  fi
 
-  (
-    umask 077
-    tar -C "$SERVER_DIR" \
-      --exclude='*.sock' \
-      -czf "$out_file" "${items[@]}"
-  )
-  chmod 600 "$out_file"
+  if [[ -c "$out_file" ]]; then
+    # Character device destination (e.g. /dev/full in disk-full failure tests): write directly.
+    (
+      umask 077
+      tar -C "$SERVER_DIR" --exclude='*.sock' -czf "$out_file" "${items[@]}"
+    )
+  else
+    tmp_out="$(mktemp "$out_dir/.seconddesk-backup.XXXXXX")"
+    _DESK_PARTIAL_BACKUP="$tmp_out"
+    (
+      umask 077
+      tar -C "$SERVER_DIR" --exclude='*.sock' -czf "$tmp_out" "${items[@]}"
+    )
+    chmod 600 "$tmp_out"
+    mv -f "$tmp_out" "$out_file"
+    _DESK_PARTIAL_BACKUP=""
+  fi
 
-  restart_after_backup
-  trap - RETURN
+  if (( _DESK_NEEDS_START == 1 )); then
+    service_start
+    _DESK_NEEDS_START=0
+  fi
 
   local sha=""
   if command -v sha256sum >/dev/null 2>&1; then
@@ -403,8 +607,10 @@ cmd_backup() {
   fi
 
   info "Backup saved: $out_file (mode 0600)"
-  [[ -n "$sha" ]] && info "SHA-256:      $sha"
-  info "Store this file safely offline. It contains private keys and your device list."
+  if [[ -n "$sha" ]]; then
+    info "SHA-256:      $sha"
+  fi
+  info "Store this file safely offline. It contains private keys, device labels, and your database."
 }
 
 validate_backup_archive() {
@@ -412,7 +618,6 @@ validate_backup_archive() {
   [[ -f "$archive" && -r "$archive" ]] || die "Backup file not found or not readable: $archive"
   members="$(tar -tzf "$archive")" || die "Invalid or corrupted tar.gz archive: $archive"
 
-  # Reject absolute paths and path traversal entries before extracting.
   if printf '%s\n' "$members" | grep -Eq '(^/|^\.\./|/\.\./|/\.\.$|^\.\.$)'; then
     die "Refusing to extract archive with unsafe paths: $archive"
   fi
@@ -424,54 +629,42 @@ validate_backup_archive() {
 
 cmd_restore() {
   [[ $# -eq 1 ]] || die "Usage: ./desk restore <backup.tar.gz>"
-  local archive="$1" rollback_dir="" was_running=0
+  local archive="$1" rollback_dir
   validate_backup_archive "$archive"
 
-  if ! is_direct_mode; then
-    if [[ -n "$(dc ps -q headscale 2>/dev/null || true)" ]]; then
-      was_running=1
-      info "Stopping Headscale for restore..."
-      dc stop headscale >/dev/null
-    fi
+  if service_is_running; then
+    info "Stopping Headscale for restore..."
+    service_stop
+    _DESK_NEEDS_START=1
   fi
 
   rollback_dir="$SERVER_DIR/.restore-prev-$(date -u +%Y%m%d%H%M%S)"
   mkdir -p "$rollback_dir"
   chmod 700 "$rollback_dir"
+  _DESK_ROLLBACK_DIR="$rollback_dir"
 
-  [[ -d "$SERVER_DIR/config" ]] && mv "$SERVER_DIR/config" "$rollback_dir/config"
-  [[ -d "$SERVER_DIR/data" ]] && mv "$SERVER_DIR/data" "$rollback_dir/data"
-  [[ -f "$ENV_FILE" ]] && cp -p "$ENV_FILE" "$rollback_dir/.env"
+  if [[ -d "$SERVER_DIR/config" ]]; then mv "$SERVER_DIR/config" "$rollback_dir/config"; fi
+  if [[ -d "$SERVER_DIR/data" ]]; then mv "$SERVER_DIR/data" "$rollback_dir/data"; fi
+  if [[ -f "$ENV_FILE" ]]; then cp -p "$ENV_FILE" "$rollback_dir/.env"; fi
 
-  rollback_restore() {
-    warn "Restore failed; rolling back to previous server state..."
-    rm -rf "$SERVER_DIR/config" "$SERVER_DIR/data"
-    [[ -d "$rollback_dir/config" ]] && mv "$rollback_dir/config" "$SERVER_DIR/config"
-    [[ -d "$rollback_dir/data" ]] && mv "$rollback_dir/data" "$SERVER_DIR/data"
-    [[ -f "$rollback_dir/.env" ]] && mv "$rollback_dir/.env" "$ENV_FILE"
-    rm -rf "$rollback_dir"
-    if ! is_direct_mode && (( was_running == 1 )); then
-      dc start headscale >/dev/null || true
-    fi
-  }
-
-  if ! ( umask 077 && tar -C "$SERVER_DIR" -xzf "$archive" ); then
-    rollback_restore
-    die "Extraction failed; previous state restored."
-  fi
+  ( umask 077 && tar -C "$SERVER_DIR" -xzf "$archive" )
 
   chmod 750 "$SERVER_DIR/config" 2>/dev/null || true
   chmod 700 "$SERVER_DIR/data" 2>/dev/null || true
-  [[ -d "$SERVER_DIR/data/cache" ]] && chmod 700 "$SERVER_DIR/data/cache"
-  local f
   if [[ -d "$SERVER_DIR/data/cache" ]]; then
+    chmod 700 "$SERVER_DIR/data/cache"
     find "$SERVER_DIR/data/cache" -type f -exec chmod 600 {} +
   fi
+  local f
   for f in "$SERVER_DIR/data/db.sqlite" "$SERVER_DIR/data/db.sqlite-wal" "$SERVER_DIR/data/db.sqlite-shm" \
-           "$SERVER_DIR/data/noise_private.key" "$SERVER_DIR/data/derp_server_private.key"; do
-    [[ -f "$f" ]] && chmod 600 "$f"
+           "$SERVER_DIR/data/noise_private.key" "$SERVER_DIR/data/derp_server_private.key" "$LABELS_FILE"; do
+    if [[ -f "$f" ]]; then
+      chmod 600 "$f"
+    fi
   done
-  [[ -f "$ENV_FILE" ]] && chmod 600 "$ENV_FILE"
+  if [[ -f "$ENV_FILE" ]]; then
+    chmod 600 "$ENV_FILE"
+  fi
 
   if (( $(id -u) == 0 )) && [[ -f "$ENV_FILE" ]]; then
     local ruid rgid
@@ -483,11 +676,9 @@ cmd_restore() {
   fi
 
   if ! is_direct_mode; then
-    if ! dc run --rm --no-deps headscale configtest >/dev/null 2>&1; then
-      rollback_restore
-      die "Restored config failed headscale configtest; previous state restored."
-    fi
+    dc run --rm --no-deps headscale configtest >/dev/null
     dc up -d headscale >/dev/null
+    _DESK_NEEDS_START=0
     local ok=0
     for _ in $(seq 1 30); do
       if hs health >/dev/null 2>&1; then
@@ -497,12 +688,16 @@ cmd_restore() {
       sleep 1
     done
     if (( ok == 0 )); then
-      rollback_restore
-      die "Restored server failed health check; previous state restored."
+      _DESK_NEEDS_START=1
+      die "Restored server failed health check."
     fi
+  elif (( _DESK_NEEDS_START == 1 )); then
+    service_start
+    _DESK_NEEDS_START=0
   fi
 
   rm -rf "$rollback_dir"
+  _DESK_ROLLBACK_DIR=""
   info "Restore completed."
   if ! is_direct_mode || hs health >/dev/null 2>&1; then
     cmd_list
@@ -553,7 +748,9 @@ EOF
   dc run --rm --no-deps headscale configtest
 
   info "Step 4/4: Restarting container and running checks..."
+  _DESK_NEEDS_START=1
   dc up -d --remove-orphans headscale
+  _DESK_NEEDS_START=0
   local ok=0
   for _ in $(seq 1 30); do
     if hs health >/dev/null 2>&1; then
@@ -575,12 +772,13 @@ file_mode() {
 }
 
 cmd_check() {
-  local fails=0 warns=0 server_url domain
+  local fails=0 warns=0 hs_healthy=0 server_url domain
 
   info "=== SecondDesk Home Server Check ==="
 
   if hs health >/dev/null 2>&1; then
     info "[PASS] Headscale health check"
+    hs_healthy=1
   else
     warn "[FAIL] Headscale is not healthy or not running"
     fails=$((fails + 1))
@@ -625,7 +823,7 @@ cmd_check() {
   # Secret file permissions check
   local f mode bad_perms=0
   for f in "$SERVER_DIR/data/db.sqlite" "$SERVER_DIR/data/noise_private.key" \
-           "$SERVER_DIR/data/derp_server_private.key" "$ENV_FILE"; do
+           "$SERVER_DIR/data/derp_server_private.key" "$LABELS_FILE" "$ENV_FILE"; do
     if [[ -f "$f" ]]; then
       mode="$(file_mode "$f")"
       if [[ "$mode" != "600" ]]; then
@@ -652,26 +850,46 @@ cmd_check() {
     fi
   fi
 
-  # TLS certificate expiry check (if openssl is available and server is HTTPS)
+  # TLS certificate AND LAN-to-public-domain TCP 443 hairpin check
   server_url="$(get_server_url)"
-  if [[ "$server_url" == https://* ]] && command -v openssl >/dev/null 2>&1; then
+  if [[ "$server_url" == https://* && "${DESK_SKIP_HTTPS_CHECK:-0}" != "1" ]]; then
     domain="${server_url#https://}"
     domain="${domain%%/*}"
     local host="${domain%%:*}" port="443"
-    [[ "$domain" == *:* ]] && port="${domain##*:}"
-    local end_date=""
-    if command -v timeout >/dev/null 2>&1; then
-      end_date="$(printf '' | timeout 5 openssl s_client -servername "$host" -connect "${host}:${port}" 2>/dev/null \
-        | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2 || true)"
-    else
-      end_date="$(printf '' | openssl s_client -servername "$host" -connect "${host}:${port}" 2>/dev/null \
-        | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2 || true)"
+    if [[ "$domain" == *:* ]]; then
+      port="${domain##*:}"
     fi
-    if [[ -n "$end_date" ]]; then
-      info "[PASS] TLS certificate valid until: $end_date"
-    else
-      warn "[WARN] Could not verify live TLS certificate at ${host}:${port} (normal before DNS/port-forwarding is complete)"
+    local lan_https_ok=0
+    if command -v curl >/dev/null 2>&1; then
+      if curl -fsS --max-time 5 "${server_url}/health" >/dev/null 2>&1; then
+        lan_https_ok=1
+      fi
+    fi
+    if (( lan_https_ok == 1 )); then
+      info "[PASS] Public address ${server_url}/health is reachable from this LAN (TCP 443 hairpin or local DNS works)"
+    elif (( hs_healthy == 1 )); then
+      warn "[WARN] Headscale is healthy locally, but ${server_url}/health failed from this LAN."
+      warn "       Check TCP 443 port forwarding and DNS. If it works on mobile data but fails on home Wi-Fi,"
+      warn "       your router lacks TCP 443 hairpin NAT: add a local DNS entry on your router pointing"
+      warn "       ${host} to this server's LAN IP."
       warns=$((warns + 1))
+    fi
+
+    if command -v openssl >/dev/null 2>&1; then
+      local end_date=""
+      if command -v timeout >/dev/null 2>&1; then
+        end_date="$(printf '' | timeout 5 openssl s_client -servername "$host" -connect "${host}:${port}" 2>/dev/null \
+          | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2 || true)"
+      else
+        end_date="$(printf '' | openssl s_client -servername "$host" -connect "${host}:${port}" 2>/dev/null \
+          | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2 || true)"
+      fi
+      if [[ -n "$end_date" ]]; then
+        info "[PASS] TLS certificate valid until: $end_date"
+      else
+        warn "[WARN] Could not verify live TLS certificate at ${host}:${port}"
+        warns=$((warns + 1))
+      fi
     fi
   fi
 

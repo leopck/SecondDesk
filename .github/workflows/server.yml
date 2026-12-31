@@ -1,0 +1,99 @@
+name: Home Server
+
+on:
+  push:
+    paths:
+      - "server/**"
+      - "docs/AWAY-FROM-HOME.md"
+      - ".github/workflows/server.yml"
+  pull_request:
+    paths:
+      - "server/**"
+      - "docs/AWAY-FROM-HOME.md"
+      - ".github/workflows/server.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  server-checks-and-network-test:
+    name: Shellcheck, policy, CLI, and NAT network tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HEADSCALE_VERSION: "0.29.9"
+      HEADSCALE_SHA256: "b40becb5d94675a05fa7ec11a5ccd0c5c92ecaf03aee80afd3b0c05ef1cfe746"
+      PEBBLE_VERSION: "2.10.3"
+      PEBBLE_SHA256: "7e33cf3e426b67e9e647c44e8cc91683caa8ab331f7a99e5e27fcee291c4c7e2"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck iproute2 iptables jq openssl curl
+
+      - name: Lint shell scripts with shellcheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          shellcheck -x server/setup.sh server/desk server/tests/test-config-policy.sh server/tests/test-network.sh
+
+      - name: Validate compose.yaml with Docker Compose
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose -f server/compose.yaml config --quiet
+
+      - name: Download and verify Headscale v0.29.9, Pebble v2.10.3, and Tailscale
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOOLS="$RUNNER_TEMP/server-tools"
+          mkdir -p "$TOOLS/bin" "$TOOLS/pebble" "$TOOLS/ts"
+
+          # Headscale v0.29.9 (checksum verified)
+          curl -fsSL -o "$TOOLS/headscale" \
+            "https://github.com/juanfont/headscale/releases/download/v${HEADSCALE_VERSION}/headscale_${HEADSCALE_VERSION}_linux_amd64"
+          printf '%s  %s\n' "$HEADSCALE_SHA256" "$TOOLS/headscale" | sha256sum -c -
+          chmod +x "$TOOLS/headscale"
+          mv "$TOOLS/headscale" "$TOOLS/bin/headscale"
+          "$TOOLS/bin/headscale" version
+
+          # Pebble v2.10.3 ACME server (checksum verified)
+          curl -fsSL -o "$TOOLS/pebble.tar.gz" \
+            "https://github.com/letsencrypt/pebble/releases/download/v${PEBBLE_VERSION}/pebble-linux-amd64.tar.gz"
+          printf '%s  %s\n' "$PEBBLE_SHA256" "$TOOLS/pebble.tar.gz" | sha256sum -c -
+          tar -xzf "$TOOLS/pebble.tar.gz" -C "$TOOLS/pebble"
+          PEBBLE_EXE="$(find "$TOOLS/pebble" -type f -name 'pebble' | head -n 1)"
+          chmod +x "$PEBBLE_EXE"
+          cp "$PEBBLE_EXE" "$TOOLS/bin/pebble"
+          "$TOOLS/bin/pebble" -version
+
+          # Current stable Tailscale Linux amd64 client
+          TS_TAR="$(curl -fsSL 'https://pkgs.tailscale.com/stable/?mode=json' | jq -r '.Tarballs.amd64')"
+          curl -fsSL -o "$TOOLS/tailscale.tgz" "https://pkgs.tailscale.com/stable/${TS_TAR}"
+          tar -xzf "$TOOLS/tailscale.tgz" -C "$TOOLS/ts" --strip-components=1
+          cp "$TOOLS/ts/tailscale" "$TOOLS/ts/tailscaled" "$TOOLS/bin/"
+          "$TOOLS/bin/tailscale" version
+
+          echo "HEADSCALE_BIN=$TOOLS/bin/headscale" >> "$GITHUB_ENV"
+          echo "PEBBLE_BIN=$TOOLS/bin/pebble" >> "$GITHUB_ENV"
+          echo "TAILSCALE_BIN=$TOOLS/bin/tailscale" >> "$GITHUB_ENV"
+          echo "TAILSCALED_BIN=$TOOLS/bin/tailscaled" >> "$GITHUB_ENV"
+
+      - name: Run config, policy, setup.sh, and ./desk tests (non-root)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./server/tests/test-config-policy.sh
+
+      - name: Run multi-NAT network-namespace test (TLS-ALPN-01, ACLs, hairpin, relay, backup/restore)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -E ./server/tests/test-network.sh

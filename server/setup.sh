@@ -107,7 +107,9 @@ get_public_ipv4() {
     ip="$(curl -4fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)"
     [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || ip="$(curl -4fsS --max-time 5 https://ifconfig.me/ip 2>/dev/null || true)"
   fi
-  [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && printf '%s' "$ip"
+  if [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    printf '%s' "$ip"
+  fi
 }
 
 get_router_wan_ipv4() {
@@ -162,7 +164,9 @@ if ipm:
     print(ipm.group(1))
 PY
 )"
-    [[ "$wan_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && printf '%s' "$wan_ip"
+    if [[ "$wan_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      printf '%s' "$wan_ip"
+    fi
   fi
 }
 
@@ -301,8 +305,11 @@ tighten_secret_permissions() {
     find "$data_dir/cache" -type f -exec chmod 600 {} +
   fi
   for f in "$data_dir/db.sqlite" "$data_dir/db.sqlite-wal" "$data_dir/db.sqlite-shm" \
-           "$data_dir/noise_private.key" "$data_dir/derp_server_private.key"; do
-    [[ -f "$f" ]] && chmod 600 "$f"
+           "$data_dir/noise_private.key" "$data_dir/derp_server_private.key" \
+           "$data_dir/device-labels.tsv"; do
+    if [[ -f "$f" ]]; then
+      chmod 600 "$f"
+    fi
   done
 }
 
@@ -372,7 +379,9 @@ else
   info "Traffic stays end-to-end encrypted; public relays see only device IPs and timing."
 fi
 
-(( SKIP_NET_CHECKS == 0 )) && check_network_reachability "$DOMAIN"
+if (( SKIP_NET_CHECKS == 0 )); then
+  check_network_reachability "$DOMAIN"
+fi
 
 if (( NO_START == 1 )); then
   info ""
