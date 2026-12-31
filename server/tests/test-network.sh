@@ -846,33 +846,29 @@ pass "the PC learns its public address; the phone network is symmetric, the othe
 RESULTS_FILE="$WORK/matrix-results.tsv"
 : > "$RESULTS_FILE"
 
+# Traffic starts through the relay and moves to the direct path once both sides have found
+# each other. "tailscale ping" alone does not always start that search, so send what a
+# session sends, and read which path Tailscale uses.
 measure_one() {
   local viewer_kind="$1" nsname="$2" cdir="$3" portmap_mode="$4"
-  local ping_out direct_line relay_line began=$SECONDS
+  local address="" began=$SECONDS
 
-  # Traffic starts through the relay and moves to the direct path once both sides have
-  # found each other, so give that half a minute and note how long it took.
-  ping_out="$(ts_cmd "$nsname" "$cdir" ping --c=30 --until-direct=true --timeout=3s "$HOST_IP" 2>&1 || true)"
-  info "[$viewer_kind | $portmap_mode] ping:"
-  printf '%s\n' "$ping_out"
-
-  # Every case must still carry real TCP 47984 traffic (direct or relayed).
-  probe_tcp "$nsname" "$HOST_IP" 47984 \
-    || die "TCP 47984 failed for ($viewer_kind, $portmap_mode)"
-
-  direct_line="$(printf '%s\n' "$ping_out" | grep -E 'pong from .* via [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+' | tail -n 1 || true)"
-  relay_line="$(printf '%s\n' "$ping_out" | grep -E 'pong from .* via DERP\(' | tail -n 1 || true)"
-
-  if [[ -n "$direct_line" ]]; then
+  while (( SECONDS - began < 30 )); do
+    probe_tcp "$nsname" "$HOST_IP" 47984 \
+      || die "TCP 47984 failed for ($viewer_kind, $portmap_mode)"
+    address="$(ts_cmd "$nsname" "$cdir" status --json \
+      | jq -r --arg ip "$HOST_IP" '.Peer[] | select(.TailscaleIPs | index($ip)) | .CurAddr')"
+    [[ -z "$address" ]] || break
+    sleep 1
+  done
+  if [[ -n "$address" ]]; then
     LAST_PATH_KIND="direct"
-    LAST_DETAIL="$(printf '%s' "$direct_line" | sed -n 's/.*\(via .*\)/\1/p') after $((SECONDS - began)) s"
-  elif [[ -n "$relay_line" ]]; then
-    LAST_PATH_KIND="relay"
-    LAST_DETAIL="$(printf '%s' "$relay_line" | sed -n 's/.*\(via .*\)/\1/p')"
+    LAST_DETAIL="$address after $((SECONDS - began)) s"
   else
-    LAST_PATH_KIND="unknown"
-    LAST_DETAIL="TCP passed but tailscale ping returned no pong"
+    LAST_PATH_KIND="relay"
+    LAST_DETAIL="no direct path in 30 s"
   fi
+  info "[$viewer_kind | $portmap_mode] $LAST_PATH_KIND: $LAST_DETAIL"
 }
 
 # Row 1 (cone / none): prove direct in 5 of 5 consecutive client restarts (was the flaky case!)
